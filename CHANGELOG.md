@@ -4,6 +4,22 @@ All notable changes to Hekim are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions
 follow [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] - 2026-12-10
+
+First, do no harm.
+
+### Added
+- Mitigations for exploited CVEs with no distribution fix yet: change a setting (drop-in file + reload), limit a port with nftables, stop a service, or run a command, each with an automatic undo. Off by default (`mitigations = off`); `notify` reports, `auto` applies. Rules come only from root-owned files in `/etc/hekim/mitigations.d`, never from feeds
+- Hard limits no rule can override: SSH, databases, DNS, routing, networking, container runtimes and web servers are never stopped; port 22 is never firewalled; files Hekim didn't create are never overwritten
+- `hekim mitigate list | apply NAME | revert NAME`
+- Example rules: OpenSSH regreSSHion workaround, stopping cups-browsed, a port-limit template
+- Reports for unfixed CVEs show CISA's required action and the vendor advisory or upstream patch link
+- DISCLAIMER.md, and a caution in the log whenever an automatic setting is on
+
+### Changed
+- **The default is now `action = notify`.** Nothing changes on a server until someone opts in. The installer defaults to notify and asks you to type `yes` before turning on automatic patching
+- Hosts with `action = patch` in their configuration keep patching as before
+
 ## [1.2.0] - 2026-12-10
 
 Bedside manner for the quantum age.

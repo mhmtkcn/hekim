@@ -35,6 +35,8 @@ type Config struct {
 	SMTPStartTLS   bool
 	EmailRepeat    time.Duration
 	RequirePQ      bool
+	Mitigations    string
+	MitigationsDir string
 	SNMPTargets    []string
 	SNMPVersion    string
 	SNMPCommFile   string
@@ -50,7 +52,9 @@ type Config struct {
 func defaultConfig() Config {
 	host, _ := os.Hostname()
 	return Config{
-		Action:         "patch",
+		Action:         "notify",
+		Mitigations:    "off",
+		MitigationsDir: "/etc/hekim/mitigations.d",
 		PatchMode:      "security",
 		CveNowKeyFile:  "/etc/hekim/cvenow.key",
 		Sources:        []string{"cvenow", "kev"},
@@ -192,6 +196,10 @@ func (c *Config) set(k, v string) error {
 		c.SNMPPrivFile = v
 	case "snmp_engine_id":
 		c.SNMPEngineID = v
+	case "mitigations":
+		c.Mitigations = strings.ToLower(v)
+	case "mitigations_dir":
+		c.MitigationsDir = v
 	case "require_pq":
 		c.RequirePQ, err = parseBool(v)
 	case "snmp_base_oid":
@@ -211,6 +219,11 @@ func (c *Config) validate() error {
 	case "patch", "notify":
 	default:
 		return fmt.Errorf("action must be patch or notify")
+	}
+	switch c.Mitigations {
+	case "off", "notify", "auto":
+	default:
+		return fmt.Errorf("mitigations must be off, notify or auto")
 	}
 	switch c.PatchMode {
 	case "security", "all":

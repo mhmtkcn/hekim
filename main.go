@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-const version = "1.2.0"
+const version = "1.3.0"
 
 func logf(format string, a ...any) {
 	fmt.Fprintf(os.Stderr, "%s hekim: %s\n", time.Now().Format("2006-01-02T15:04:05Z07:00"), fmt.Sprintf(format, a...))
@@ -43,6 +43,7 @@ func (i Item) String() string {
 	b.WriteString(map[string]string{
 		"failed": "PATCH FAILED", "held": "HELD BACK", "nofix": "CHECK CVE",
 		"reboot": "REBOOT", "error": "ERROR", "available": "UPDATE READY",
+		"mitigation": "MITIGATION READY", "mitigated": "MITIGATED",
 	}[i.Kind])
 	if i.CVE != "" {
 		b.WriteString(" " + i.CVE)
@@ -61,6 +62,8 @@ type Watch struct {
 	KEV      bool      `json:"kev"`
 	Packages []string  `json:"packages"`
 	First    time.Time `json:"first"`
+	Action   string    `json:"action,omitempty"` // CISA's required action, for people
+	Links    []string  `json:"links,omitempty"`  // vendor advisories / upstream patches
 }
 
 type State struct {
@@ -69,6 +72,7 @@ type State struct {
 	Items         []Item               `json:"items"`
 	Watch         map[string]*Watch    `json:"watch"`
 	Acked         map[string]time.Time `json:"acked"`
+	Applied       map[string]Applied   `json:"applied,omitempty"` // active mitigations by rule name
 	EmailHash     string               `json:"email_hash"`
 	EmailAt       time.Time            `json:"email_at"`
 	Pending       bool                 `json:"pending"`
@@ -85,6 +89,9 @@ func loadState(dir string) *State {
 	}
 	if s.Acked == nil {
 		s.Acked = map[string]time.Time{}
+	}
+	if s.Applied == nil {
+		s.Applied = map[string]Applied{}
 	}
 	return s
 }
@@ -126,8 +133,14 @@ commands:
   ack CVE-ID   stop reminding about a CVE you have checked by hand
   test-notify  send a test email and SNMP trap
   snmp-info    show the SNMPv3 engine ID and the line for snmptrapd.conf
+  mitigate list | apply NAME | revert NAME
+               manage the mitigation rules in /etc/hekim/mitigations.d
   check-config validate the configuration file
   version      print the version
+
+Hekim is provided as is, without warranty of any kind. Automatic patching
+and mitigations change your servers; you use them at your own risk.
+See DISCLAIMER.md.
 `, version)
 }
 
@@ -190,6 +203,10 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println("test email and trap sent")
+	case "mitigate":
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		os.Exit(mitigateCmd(ctx, cfg, flag.Args()[1:]))
 	case "run", "apply":
 		if cmd == "apply" {
 			cfg.Action = "patch" // a person asked for it, so patch this once
@@ -292,7 +309,10 @@ func run(ctx context.Context, c Config) int {
 		add(Item{Kind: "error", Detail: err.Error()})
 		return finish(ctx, c, st, host, osr, nil, items, false)
 	}
-	logf("hekim %s on %s (%s), package manager %s, action %s, scope %s", version, host, osr.Pretty, pm.Name(), c.Action, c.PatchMode)
+	logf("hekim %s on %s (%s), package manager %s, action %s, scope %s, mitigations %s", version, host, osr.Pretty, pm.Name(), c.Action, c.PatchMode, c.Mitigations)
+	if c.Action == "patch" || c.Mitigations == "auto" {
+		logf("CAUTION: automatic changes are enabled (action=%s, mitigations=%s). Provided as is, without warranty; see DISCLAIMER.md", c.Action, c.Mitigations)
+	}
 
 	if err := pm.Refresh(ctx); err != nil {
 		add(Item{Kind: "error", Detail: "refreshing package lists failed: " + err.Error()})
@@ -348,6 +368,10 @@ func run(ctx context.Context, c Config) int {
 		}
 		w.KEV = w.KEV || a.KEV
 		w.Packages = uniq(append(w.Packages, hits...))
+		if a.Action != "" {
+			w.Action = a.Action
+		}
+		w.Links = uniq(append(w.Links, a.Links...))
 	}
 
 	// 2. Patch.
@@ -427,15 +451,24 @@ func run(ctx context.Context, c Config) int {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
+	mitigated := map[string]bool{}
+	for _, a := range st.Applied {
+		mitigated[a.CVE] = true
+	}
+	fixed := map[string]bool{}
+	var noFix []string
 	for _, id := range ids {
 		w := st.Watch[id]
-		if now.Sub(w.First) > time.Duration(c.WatchDays)*24*time.Hour {
+		// A CVE with an active mitigation stays watched until it is fixed,
+		// so the mitigation is never forgotten.
+		if now.Sub(w.First) > time.Duration(c.WatchDays)*24*time.Hour && !mitigated[id] {
 			delete(st.Watch, id)
 			continue
 		}
 		state := pm.CVE(ctx, id)
 		if state == CVEFixed {
 			logf("%s: distro reports fixed or not affected", id)
+			fixed[id] = true
 			delete(st.Watch, id)
 			continue
 		}
@@ -452,8 +485,26 @@ func run(ctx context.Context, c Config) int {
 		if w.KEV {
 			exploited = " Exploited in the wild."
 		}
+		if len(w.Links) == 0 && contains(c.Sources, "cvenow") && len(noFix) < 10 {
+			var full cnEntry
+			if err := getJSON(ctx, hc, c.CveNowURL+"/api/v1/entries/"+id, key, &full); err == nil {
+				w.Links = full.advisory().Links
+			}
+		}
+		extra := ""
+		if w.Action != "" {
+			extra += " CISA says: " + trimTitle(w.Action) + "."
+		}
+		if len(w.Links) > 0 {
+			extra += " Vendor advisory or upstream fix: " + strings.Join(w.Links, " ")
+		}
+		noFix = append(noFix, id)
 		add(Item{Kind: "nofix", CVE: id, Package: strings.Join(w.Packages, ","),
-			Detail: fmt.Sprintf("%s.%s The distribution has no pending update for it. Confirm the installed version is fixed or mitigate, then run: hekim ack %s", trimTitle(w.Title), exploited, id)})
+			Detail: fmt.Sprintf("%s.%s The distribution has no update for it yet.%s Once the installed version is fixed or mitigated, run: hekim ack %s", trimTitle(w.Title), exploited, extra, id)})
+	}
+
+	for _, i := range runMitigations(ctx, c, st, r, noFix, fixed) {
+		add(i)
 	}
 
 	reboot := pm.RebootRequired(ctx)

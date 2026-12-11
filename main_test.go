@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -295,7 +296,7 @@ func TestActionConfig(t *testing.T) {
 	if _, err = loadConfig(p); err == nil {
 		t.Fatal("bad action accepted")
 	}
-	if c := defaultConfig(); c.Action != "patch" || c.CveNowKeyFile != "/etc/hekim/cvenow.key" {
+	if c := defaultConfig(); c.Action != "notify" || c.CveNowKeyFile != "/etc/hekim/cvenow.key" {
 		t.Fatalf("%+v", c)
 	}
 }
@@ -411,5 +412,130 @@ func TestSNMPv3(t *testing.T) {
 	cipher.NewCFBDecrypter(blk, iv).XORKeyStream(plain, enc)
 	if !bytes.Contains(plain, []byte("secret-summary")) {
 		t.Fatal("decryption failed")
+	}
+}
+
+func writeRule(t *testing.T, dir, name, body string) string {
+	p := filepath.Join(dir, name+".conf")
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestRuleValidation(t *testing.T) {
+	d := t.TempDir()
+	bad := map[string]string{
+		"ssh":     "cve = CVE-2024-6387\naction = stop\nservice = sshd\n",
+		"port22":  "package = openssh-server\naction = limit\nport = 22\n",
+		"outside": "cve = CVE-1\naction = config\nfile = /root/x.conf\ncontent = a\n",
+		"nocmd":   "cve = CVE-1\naction = command\ncommand = true\n",
+		"empty":   "action = stop\nservice = cups-browsed\n",
+		"typo":    "cve = CVE-1\nacton = stop\n",
+		"pg":      "cve = CVE-1\naction = stop\nservice = postgresql@16-main\n",
+	}
+	for name, body := range bad {
+		if _, err := parseRule(writeRule(t, d, name, body)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	r, err := parseRule(writeRule(t, d, "cups", "cve = CVE-2024-47176\npackage = cups-browsed\naction = stop\nservice = cups-browsed\n"))
+	if err != nil || r.Name != "cups" || r.When != "exploited" {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if r.matches("CVE-2024-47176", &Watch{KEV: false, Packages: []string{"cups-browsed"}}) {
+		t.Fatal("matched without being exploited")
+	}
+	if !r.matches("CVE-2024-47176", &Watch{KEV: true, Packages: []string{"cups-browsed"}}) {
+		t.Fatal("did not match")
+	}
+	if r.matches("CVE-2024-47176", &Watch{KEV: true, Packages: []string{"cups"}}) {
+		t.Fatal("matched wrong package")
+	}
+}
+
+func TestCheckOwner(t *testing.T) {
+	d := t.TempDir()
+	p := writeRule(t, d, "x", "")
+	os.Chmod(p, 0o666)
+	if err := checkOwner(p); err == nil {
+		t.Fatal("world-writable rule accepted")
+	}
+}
+
+func TestListeningIn(t *testing.T) {
+	tcp := `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:0277 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1
+   1: 00000000:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 2 1
+   2: 0A00000A:1F90 0A00000B:C350 01 00000000:00000000 00:00000000 00000000     0        0 3 1`
+	if listeningIn(tcp, 631, "0A") { // 127.0.0.1:631 only
+		t.Fatal("loopback counted as exposed")
+	}
+	if !listeningIn(tcp, 80, "0A") { // 0.0.0.0:80
+		t.Fatal("wildcard listener missed")
+	}
+	if listeningIn(tcp, 8080, "0A") { // established, not listening
+		t.Fatal("established socket counted")
+	}
+	tcp6 := `  sl  local_address                         remote_address                        st
+   0: 00000000000000000000000001000000:0277 00000000000000000000000000000000:0000 0A
+   1: 00000000000000000000000000000000:0277 00000000000000000000000000000000:0000 0A`
+	if !listeningIn(tcp6, 631, "0A") {
+		t.Fatal("[::]:631 missed")
+	}
+	if listeningIn(strings.Join(strings.Split(tcp6, "\n")[:2], "\n"), 631, "0A") {
+		t.Fatal("[::1]:631 counted as exposed")
+	}
+}
+
+func TestConfigAndCommandMitigation(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root to write under /etc")
+	}
+	target := "/etc/hekim-test-" + strconv.Itoa(os.Getpid()) + ".conf"
+	flag := filepath.Join(t.TempDir(), "flag")
+	r := &Runner{Timeout: 10 * time.Second}
+	rule := Rule{Name: "t", CVEs: []string{"CVE-1"}, When: "critical", Action: "config", Target: target,
+		Content: []string{"LoginGraceTime 0"}, Reload: "touch " + flag}
+	a, err := applyRule(context.Background(), r, rule, "CVE-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(target)
+	if !strings.HasPrefix(string(b), hekimMarker) || !strings.Contains(string(b), "LoginGraceTime 0") {
+		t.Fatalf("%q", b)
+	}
+	if _, err := os.Stat(flag); err != nil {
+		t.Fatal("reload not run")
+	}
+	if err := revertRule(context.Background(), r, rule, a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatal("drop-in not removed")
+	}
+	// never overwrite a file Hekim did not create
+	os.WriteFile(target, []byte("mine\n"), 0o644)
+	defer os.Remove(target)
+	if _, err := applyRule(context.Background(), r, rule, "CVE-1"); err == nil {
+		t.Fatal("overwrote a foreign file")
+	}
+	cmd := Rule{Name: "c", Action: "command", Command: "echo on > " + flag, RevertCommand: "echo off > " + flag}
+	a, _ = applyRule(context.Background(), r, cmd, "CVE-1")
+	revertRule(context.Background(), r, cmd, a)
+	if b, _ := os.ReadFile(flag); strings.TrimSpace(string(b)) != "off" {
+		t.Fatalf("%q", b)
+	}
+}
+
+func TestExampleRulesParse(t *testing.T) {
+	files, _ := filepath.Glob("packaging/mitigations.d.example/*.conf")
+	if len(files) < 3 {
+		t.Fatal("examples missing")
+	}
+	for _, f := range files {
+		if _, err := parseRule(f); err != nil {
+			t.Errorf("%s: %v", f, err)
+		}
 	}
 }

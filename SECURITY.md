@@ -24,4 +24,5 @@ the system's own package manager and reads two HTTPS feeds. Feed contents
 are used to decide what to report and which already-published distribution
 updates to install. A feed can't make Hekim install a package that isn't
 already installed or come from somewhere other than your configured
-repositories.
+repositories, and a feed can't make it run a mitigation: those come only
+from rule files owned by root and not writable by anyone else.

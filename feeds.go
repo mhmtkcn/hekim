@@ -21,6 +21,8 @@ type Advisory struct {
 	KEV      bool   // known to be exploited in the wild
 	CVSS     float64
 	Products []string // product / package names to match against installed packages
+	Action   string   // what CISA says to do, shown to people; never executed
+	Links    []string // vendor advisories and patches from the original publisher
 }
 
 // osEcosystems are OSV ecosystem names that describe OS packages. Language
@@ -100,6 +102,10 @@ type cnEntry struct {
 		Ecosystem string `json:"ecosystem"`
 		Name      string `json:"name"`
 	} `json:"packages"`
+	References []struct {
+		URL  string `json:"url"`
+		Role string `json:"role"`
+	} `json:"references"`
 }
 
 type cnPage struct {
@@ -135,6 +141,15 @@ func (e cnEntry) advisory() Advisory {
 		}
 	}
 	a.Products = uniq(a.Products)
+	for _, r := range e.References {
+		role := strings.ToLower(r.Role)
+		if strings.HasPrefix(r.URL, "https://") && (strings.Contains(role, "patch") || strings.Contains(role, "vendor") || strings.Contains(role, "advisory") || strings.Contains(role, "fix")) {
+			a.Links = append(a.Links, r.URL)
+		}
+	}
+	if len(a.Links) > 3 {
+		a.Links = a.Links[:3]
+	}
 	return a
 }
 
@@ -199,6 +214,7 @@ type kevFile struct {
 		Product   string `json:"product"`
 		Name      string `json:"vulnerabilityName"`
 		DateAdded string `json:"dateAdded"`
+		Action    string `json:"requiredAction"`
 	} `json:"vulnerabilities"`
 }
 
@@ -210,7 +226,7 @@ func parseKEV(f kevFile, since time.Time) []Advisory {
 			continue
 		}
 		out = append(out, Advisory{
-			ID: v.CVE, Title: v.Name, Source: "CISA KEV", KEV: true,
+			ID: v.CVE, Title: v.Name, Source: "CISA KEV", KEV: true, Action: v.Action,
 			Products: uniq([]string{v.Product, v.Vendor + " " + v.Product}),
 		})
 	}

@@ -1,5 +1,11 @@
 # Hekim
 
+> **Read [DISCLAIMER.md](DISCLAIMER.md) before you let Hekim change anything.**
+> Out of the box it changes nothing: it reads the feeds and tells you what
+> it finds. Automatic patching, automatic reboots and mitigations are off
+> until you turn them on, and you use them at your own risk. Hekim is
+> provided as is, without warranty of any kind.
+
 Hekim keeps Linux servers patched against critical vulnerabilities. Twice a
 day it reads the critical CVE feeds, installs the security updates your
 distribution has published, and when it can't fix something on its own it
@@ -83,8 +89,8 @@ Set `action` in `/etc/hekim/hekim.conf`:
 
 | `action` | What happens twice a day |
 |---|---|
-| `patch` (default) | Installs the updates, then reports only what it couldn't fix |
-| `notify` | Installs nothing. The login notice, email and SNMP trap list every waiting update, with the CVEs it fixes |
+| `notify` (default) | Installs nothing. The login notice, email and SNMP trap list every waiting update, with the CVEs it fixes |
+| `patch` (opt-in, at your own risk) | Installs the updates, then reports only what it couldn't fix |
 
 On a notify host, a person installs everything that's waiting with:
 
@@ -97,9 +103,80 @@ notice if everything went in. A common setup is `patch` on stateless web
 and cache servers and `notify` on databases, routers and anything you
 want a person to watch while it restarts.
 
+The installer asks which one you want, defaults to notify, and makes you
+type `yes` before it turns on automatic patching.
+
 `patch_mode` decides which updates count: `security` (the default) or
 `all`. Version 1.0's `patch_mode = none` still works and means
 `action = notify`.
+
+## When the fix exists upstream but not in your distribution yet
+
+Hekim never downloads or builds code from outside your package manager.
+It runs as root on every server, so pulling fixes from wherever they're
+published would turn a compromised download page or feed into root on
+your whole fleet. It would also fight your distribution, which often
+backports a fix without changing the version number.
+
+What it does instead, for a critical CVE with no distribution fix:
+
+- shows the vendor's advisory or upstream patch link from cve.now, and
+  CISA's "required action" for exploited bugs, in the notice and email;
+- installs from the vendor's own repository automatically if **you** have
+  added it (nginx.org, PGDG for PostgreSQL, Docker and many others run
+  signed repositories), because then it's just another package source;
+- leaves kernels to live-patching tools such as Canonical Livepatch, kpatch
+  or KernelCare, which work alongside it.
+
+## Mitigations (off by default)
+
+For the gap between "exploited in the wild" and "your distribution has a
+fix", Hekim can apply a mitigation, but only one that a root user wrote
+and placed in `/etc/hekim/mitigations.d`. It never acts on text from a
+feed, and it ignores rule files that aren't owned by root or that others
+can write to.
+
+```
+mitigations = off      # default: rules are ignored
+mitigations = notify   # report the rule that would apply; a person runs it
+mitigations = auto     # apply it automatically (at your own risk)
+```
+
+A rule only fires when every condition holds: the CVE is critical and, by
+default, known to be exploited; it touches a package installed on this
+server; the distribution has no fix yet; and, if the rule asks for it, the
+service is listening on a non-loopback address. Four actions are possible:
+
+| `action` | What it does | Undo |
+|---|---|---|
+| `config` | Writes a drop-in file Hekim creates (never edits your files) and runs a reload command; if the reload fails, the file is removed again | Removes the file and reloads |
+| `limit` | nftables rules in their own `inet hekim` table: the port stays open to loopback and the networks you list, closed to everyone else | Deletes exactly those rules |
+| `stop` | Stops and masks a service | Unmasks it, and starts it again if it was running |
+| `command` | Runs a command you wrote, with a revert command you also wrote | Runs the revert command |
+
+Built-in limits that no rule can override: Hekim never stops SSH,
+databases, DNS, routing, networking, container runtimes or web servers, and
+never firewalls port 22. It never overwrites a file it didn't create. Every
+mitigation is recorded, shown in every notice while it's active, and undone
+automatically when the distribution reports the CVE fixed. Where the
+distribution can't say (Debian, Alpine, Arch), it stays in place and keeps
+reminding you until a person runs `sudo hekim mitigate revert NAME`.
+
+```
+sudo hekim mitigate list           # rules, and which are in place
+sudo hekim mitigate apply NAME     # a person applies one now
+sudo hekim mitigate revert NAME    # and undoes it
+```
+
+Example rules (OpenSSH regreSSHion workaround, stopping cups-browsed, and
+a port-limit template) are in
+[`packaging/mitigations.d.example`](packaging/mitigations.d.example). They
+are examples, not advice for your servers. Read and test them before you
+copy any.
+
+Hekim only watches CVEs that cve.now or CISA mark critical or exploited,
+or that score at or above `min_cvss`. A rule for anything less never
+fires on its own.
 
 ## cve.now API key
 
@@ -221,11 +298,21 @@ match.
 
 ## Safety defaults
 
-Automatic patching of production servers is a trade-off. An update can
-restart a service or change behaviour. Hekim's defaults lean careful:
+Everything that could hurt is off until you turn it on:
 
-- **Notify-only is one setting away** (`action = notify`) for hosts where
-  a person should be at the keyboard when anything changes.
+| Setting | Default | What turning it on risks |
+|---|---|---|
+| `action` | `notify` | `patch` installs updates that can restart services or change behaviour |
+| `auto_reboot` | `no` | Reboots interrupt everything on the server |
+| `mitigations` | `off` | `auto` can stop services, close ports or change settings |
+| `patch_mode` | `security` | `all` also installs feature updates |
+| `require_pq` | `yes` | Turning it off allows classical TLS and unencrypted SNMPv2c |
+
+Automatic patching of production servers is a trade-off. Hekim's defaults
+lean careful:
+
+- **Notify-only by default** (`action = notify`), so a person is at the
+  keyboard when anything changes.
 - **Security updates only** (`patch_mode = security`). Feature updates wait
   for you.
 - **No automatic reboots.** A needed reboot is reported. If you want
@@ -292,6 +379,9 @@ Not post-quantum yet, and outside what Hekim can change:
 
 ## Commands
 
+`hekim mitigate list | apply NAME | revert NAME` manages mitigations (see
+above).
+
 ```
 hekim run           check feeds, then patch or only notify, as 'action' says
 hekim apply         install what's waiting now, even on a notify host
@@ -312,8 +402,10 @@ Vulnerability data comes from [cve.now](https://cve.now). Its summaries are
 CC-BY 4.0, and its source data belongs to each provider. Known-exploited data
 also comes from the CISA KEV catalogue. Neither project endorses Hekim.
 
-## License
+## License and disclaimer
 
-BSD 3-Clause. See [LICENSE](LICENSE).
+BSD 3-Clause. See [LICENSE](LICENSE) and [DISCLAIMER.md](DISCLAIMER.md).
+Hekim is provided as is, without warranty of any kind. The author and
+contributors accept no liability for any outcome of its use.
 
 Made by [Mehmet Akcin](https://mehmet.akcin.net).
