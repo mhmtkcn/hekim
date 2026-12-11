@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -271,5 +272,41 @@ func TestFeedWindow(t *testing.T) {
 	}
 	if w := feedWindow(now.Add(-30*24*time.Hour), true, now); !w.Equal(now.Add(-30*24*time.Hour - time.Hour)) {
 		t.Fatal(w)
+	}
+}
+
+func TestActionConfig(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "c.conf")
+	os.WriteFile(p, []byte("action = notify\npatch_mode = all\n"), 0o600)
+	c, err := loadConfig(p)
+	if err != nil || c.Action != "notify" || c.PatchMode != "all" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	os.WriteFile(p, []byte("patch_mode = none\n"), 0o600) // 1.0 spelling
+	if c, err = loadConfig(p); err != nil || c.Action != "notify" || c.PatchMode != "security" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	os.WriteFile(p, []byte("action = maybe\n"), 0o600)
+	if _, err = loadConfig(p); err == nil {
+		t.Fatal("bad action accepted")
+	}
+	if c := defaultConfig(); c.Action != "patch" || c.CveNowKeyFile != "/etc/hekim/cvenow.key" {
+		t.Fatalf("%+v", c)
+	}
+}
+
+func TestShortReport(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("Host: x\nStatus: 20 item(s)\n\n")
+	for i := 1; i <= 20; i++ {
+		fmt.Fprintf(&b, " %d. UPDATE READY [pkg%d]: waiting\n", i, i)
+	}
+	b.WriteString("\nThis host is set to notify only.\n\nFix the items above\n")
+	got := shortReport(b.String(), 15)
+	if strings.Contains(got, "[pkg16]") || !strings.Contains(got, "[pkg15]") || !strings.Contains(got, "and 5 more") || !strings.Contains(got, "notify only") {
+		t.Fatal(got)
+	}
+	if short := shortReport("Host: x\n\n 1. REBOOT: y\n\nFix the items\n", 15); strings.Contains(short, "more") {
+		t.Fatal(short)
 	}
 }

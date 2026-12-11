@@ -6,6 +6,9 @@ distribution has published, and when it can't fix something on its own it
 tells you three ways: a notice when you log in, an email, and an SNMP trap
 to your monitoring system.
 
+You choose, per host, whether Hekim patches on its own or only tells
+people what's waiting so a person installs it with one command.
+
 It's one static binary with no dependencies outside the Go standard
 library, and it runs on any distribution that uses apt, dnf, yum, zypper,
 apk or pacman.
@@ -42,7 +45,9 @@ another server to look after.
    catalogue directly, as a second source. It keeps entries marked critical,
    known to be exploited, or at or above `min_cvss`, then matches their
    products against the packages installed on this host.
-2. **Patches.** It refreshes package lists and installs the updates the
+2. **Patches, or only reports.** With `action = notify` it installs
+   nothing and goes straight to step 4, listing every waiting update and
+   the CVEs it fixes. Otherwise it refreshes package lists and installs the updates the
    distribution marks as security fixes, plus any update for a package that
    a critical CVE matched. The distribution's own advisories (DSA, USN,
    RHSA, SUSE-SU and so on) decide what gets installed: Hekim never pulls
@@ -64,9 +69,51 @@ needed, and `1` when it couldn't run at all.
 ```sh
 git clone https://github.com/mhmtkcn/hekim && cd hekim
 make            # needs Go 1.24 or later; builds a static binary
-sudo make install
+sudo make install            # asks: patch automatically, or notify only?
 sudo hekim -dry-run run      # see what it would do, change nothing
 ```
+
+To skip the question, run `sudo sh packaging/install.sh --patch ./hekim`
+or `--notify`, which is handy for configuration management.
+
+## Patch automatically, or just tell me
+
+Set `action` in `/etc/hekim/hekim.conf`:
+
+| `action` | What happens twice a day |
+|---|---|
+| `patch` (default) | Installs the updates, then reports only what it couldn't fix |
+| `notify` | Installs nothing. The login notice, email and SNMP trap list every waiting update, with the CVEs it fixes |
+
+On a notify host, a person installs everything that's waiting with:
+
+```sh
+sudo hekim apply
+```
+
+`apply` uses the same `patch_mode` and `exclude` settings, then clears the
+notice if everything went in. A common setup is `patch` on stateless web
+and cache servers and `notify` on databases, routers and anything you
+want a person to watch while it restarts.
+
+`patch_mode` decides which updates count: `security` (the default) or
+`all`. Version 1.0's `patch_mode = none` still works and means
+`action = notify`.
+
+## cve.now API key
+
+Hekim works without a key. With a free key from
+[cve.now/settings](https://cve.now/settings) it looks back 90 days instead
+of 3 (useful after a host has been off for a while) and gets higher rate
+limits. Put the key on each server:
+
+```sh
+sudo install -m 600 /dev/null /etc/hekim/cvenow.key
+sudo sh -c 'cat > /etc/hekim/cvenow.key'   # paste the key, then Ctrl-D
+```
+
+Hekim reads it from there automatically. Keep it out of Git and out of
+images you share; distribute it with your secrets tooling.
 
 `make install` copies the binary to `/usr/local/sbin`, puts a commented
 configuration in `/etc/hekim/hekim.conf`, and runs Hekim at 06:00 and 18:00
@@ -154,6 +201,8 @@ match.
 Automatic patching of production servers is a trade-off. An update can
 restart a service or change behaviour. Hekim's defaults lean careful:
 
+- **Notify-only is one setting away** (`action = notify`) for hosts where
+  a person should be at the keyboard when anything changes.
 - **Security updates only** (`patch_mode = security`). Feature updates wait
   for you.
 - **No automatic reboots.** A needed reboot is reported. If you want
@@ -169,7 +218,7 @@ restart a service or change behaviour. Hekim's defaults lean careful:
 - **Unknown settings are rejected**, so a typo can't quietly switch a safety
   setting off.
 
-For a fleet, roll it out in rings: a few hosts with `patch_mode = none` to
+For a fleet, roll it out in rings: a few hosts with `action = notify` to
 see the reports, then canaries with `security`, then everyone.
 
 ## Post-quantum status
@@ -206,7 +255,8 @@ Not post-quantum yet:
 ## Commands
 
 ```
-hekim run           check feeds, patch, notify
+hekim run           check feeds, then patch or only notify, as 'action' says
+hekim apply         install what's waiting now, even on a notify host
 hekim status        show the last report
 hekim ack CVE-ID    stop reminding about a CVE you checked by hand
 hekim test-notify   send a test email and SNMP trap

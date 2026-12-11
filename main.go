@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-const version = "1.0.0"
+const version = "1.1.0"
 
 func logf(format string, a ...any) {
 	fmt.Fprintf(os.Stderr, "%s hekim: %s\n", time.Now().Format("2006-01-02T15:04:05Z07:00"), fmt.Sprintf(format, a...))
@@ -32,7 +32,7 @@ func logf(format string, a ...any) {
 
 // Item is one thing a human has to look at.
 type Item struct {
-	Kind    string `json:"kind"` // failed | held | nofix | reboot | error | disabled
+	Kind    string `json:"kind"` // failed | held | nofix | reboot | error | available
 	Package string `json:"package,omitempty"`
 	CVE     string `json:"cve,omitempty"`
 	Detail  string `json:"detail"`
@@ -42,7 +42,7 @@ func (i Item) String() string {
 	var b strings.Builder
 	b.WriteString(map[string]string{
 		"failed": "PATCH FAILED", "held": "HELD BACK", "nofix": "CHECK CVE",
-		"reboot": "REBOOT", "error": "ERROR", "disabled": "NOT PATCHED",
+		"reboot": "REBOOT", "error": "ERROR", "available": "UPDATE READY",
 	}[i.Kind])
 	if i.CVE != "" {
 		b.WriteString(" " + i.CVE)
@@ -119,7 +119,9 @@ func usage() {
 usage: hekim [-c /etc/hekim/hekim.conf] [-dry-run] <command>
 
 commands:
-  run          check feeds, patch, notify (what the timer runs twice a day)
+  run          check feeds, then patch or only notify, as 'action' says
+               (this is what the timer runs twice a day)
+  apply        install the pending updates now, even when action = notify
   status       show the last report
   ack CVE-ID   stop reminding about a CVE you have checked by hand
   test-notify  send a test email and SNMP trap
@@ -183,7 +185,10 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println("test email and trap sent")
-	case "run":
+	case "run", "apply":
+		if cmd == "apply" {
+			cfg.Action = "patch" // a person asked for it, so patch this once
+		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		os.Exit(run(ctx, cfg))
@@ -252,7 +257,7 @@ func run(ctx context.Context, c Config) int {
 		add(Item{Kind: "error", Detail: err.Error()})
 		return finish(ctx, c, st, host, osr, nil, items, false)
 	}
-	logf("hekim %s on %s (%s), package manager %s, mode %s", version, host, osr.Pretty, pm.Name(), c.PatchMode)
+	logf("hekim %s on %s (%s), package manager %s, action %s, scope %s", version, host, osr.Pretty, pm.Name(), c.Action, c.PatchMode)
 
 	if err := pm.Refresh(ctx); err != nil {
 		add(Item{Kind: "error", Detail: "refreshing package lists failed: " + err.Error()})
@@ -329,13 +334,15 @@ func run(ctx context.Context, c Config) int {
 	}
 	targeted = uniq(targeted)
 	var applyErr error
-	switch c.PatchMode {
-	case "security":
+	switch {
+	case c.Action == "notify":
+		logf("action is notify: reporting updates, installing nothing")
+	case c.PatchMode == "security":
 		applyErr = pm.ApplySecurity(ctx, c.Exclude)
 		if err := pm.ApplyPackages(ctx, targeted); err != nil && applyErr == nil {
 			applyErr = err
 		}
-	case "all":
+	case c.PatchMode == "all":
 		applyErr = pm.ApplyAll(ctx, c.Exclude)
 	}
 	if applyErr != nil {
@@ -344,27 +351,39 @@ func run(ctx context.Context, c Config) int {
 
 	// 3. Check what is still open.
 	after := before
-	if c.PatchMode != "none" && !c.DryRun {
+	if c.Action == "patch" && !c.DryRun {
 		if after, err = pm.Pending(ctx); err != nil {
 			add(Item{Kind: "error", Detail: "listing updates after patching failed: " + err.Error()})
+		}
+	}
+	// Which watched CVEs each package fixes, so reports say why it matters.
+	pkgCVEs := map[string][]string{}
+	for id, w := range st.Watch {
+		for _, p := range w.Packages {
+			pkgCVEs[p] = append(pkgCVEs[p], id)
 		}
 	}
 	stillPending := map[string]bool{}
 	for _, u := range after {
 		stillPending[u.Name] = true
 		security := u.Security || !pm.SecurityMetadata()
-		if !security && !contains(targeted, u.Name) {
+		if !security && !contains(targeted, u.Name) && !(c.Action == "notify" && c.PatchMode == "all") {
 			continue
 		}
+		cve := strings.Join(uniq(pkgCVEs[u.Name]), ",")
+		kind := "security update"
+		if !security {
+			kind = "update"
+		}
 		switch {
-		case c.PatchMode == "none":
-			add(Item{Kind: "disabled", Package: u.Name, Detail: "security update available; patch_mode is none"})
 		case c.excluded(u.Name):
-			add(Item{Kind: "held", Package: u.Name, Detail: "security update available but the package is on the exclude list"})
+			add(Item{Kind: "held", Package: u.Name, CVE: cve, Detail: kind + " available but the package is on the exclude list"})
+		case c.Action == "notify":
+			add(Item{Kind: "available", Package: u.Name, CVE: cve, Detail: kind + " waiting; install with: sudo hekim apply"})
 		case c.DryRun:
-			add(Item{Kind: "held", Package: u.Name, Detail: "would be installed (dry run)"})
+			add(Item{Kind: "held", Package: u.Name, CVE: cve, Detail: "would be installed (dry run)"})
 		default:
-			add(Item{Kind: "failed", Package: u.Name, Detail: "security update is still not installed after patching"})
+			add(Item{Kind: "failed", Package: u.Name, CVE: cve, Detail: kind + " is still not installed after patching"})
 		}
 	}
 
@@ -463,13 +482,16 @@ func finish(ctx context.Context, c Config, st *State, host string, osr OSRelease
 
 	var rep strings.Builder
 	fmt.Fprintf(&rep, "Host:    %s (%s, %s)\n", host, osr.Pretty, pmName)
-	fmt.Fprintf(&rep, "Checked: %s by hekim %s, patch_mode=%s\n", now.Format("2006-01-02 15:04 MST"), version, c.PatchMode)
+	fmt.Fprintf(&rep, "Checked: %s by hekim %s, action=%s, scope=%s\n", now.Format("2006-01-02 15:04 MST"), version, c.Action, c.PatchMode)
 	if len(lines) == 0 {
 		rep.WriteString("Status:  OK, nothing needs attention\n")
 	} else {
 		fmt.Fprintf(&rep, "Status:  %d item(s) need a person\n\n", len(lines))
 		for n, l := range lines {
 			fmt.Fprintf(&rep, " %d. %s\n", n+1, l)
+		}
+		if c.Action == "notify" {
+			rep.WriteString("\nThis host is set to notify only. To install the waiting updates now: sudo hekim apply\n")
 		}
 		rep.WriteString("\nFix the items above, then run 'hekim run' to clear this notice.\nDetails: 'hekim status' and the system journal (journalctl -u hekim).\n")
 	}
@@ -481,7 +503,7 @@ func finish(ctx context.Context, c Config, st *State, host string, osr OSRelease
 	if c.MOTD {
 		motd := ""
 		if pending {
-			motd = report
+			motd = shortReport(report, 15)
 		}
 		if err := writeMOTD(motd, c.DryRun); err != nil {
 			logf("motd: %v", err)
@@ -526,4 +548,31 @@ func finish(ctx context.Context, c Config, st *State, host string, osr OSRelease
 		return 2
 	}
 	return 0
+}
+
+// shortReport keeps the login notice readable when many updates wait:
+// the first n items, then a pointer to the full list.
+func shortReport(report string, n int) string {
+	var out []string
+	items := 0
+	for _, l := range strings.Split(report, "\n") {
+		t := strings.TrimSpace(l)
+		if len(t) > 2 && t[0] >= '0' && t[0] <= '9' && strings.Contains(t[:4], ".") {
+			items++
+			if items > n {
+				continue
+			}
+		}
+		out = append(out, l)
+	}
+	if items > n {
+		for i, l := range out {
+			if strings.HasPrefix(strings.TrimSpace(l), "This host") || strings.HasPrefix(strings.TrimSpace(l), "Fix the items") {
+				extra := fmt.Sprintf(" ... and %d more: run 'hekim status' for the full list", items-n)
+				out = append(out[:i-1], append([]string{extra, ""}, out[i:]...)...)
+				break
+			}
+		}
+	}
+	return strings.Join(out, "\n")
 }

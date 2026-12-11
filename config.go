@@ -12,7 +12,8 @@ import (
 
 // Config holds everything read from /etc/hekim/hekim.conf.
 type Config struct {
-	PatchMode      string   // security | all | none
+	Action         string   // patch | notify
+	PatchMode      string   // security | all
 	Exclude        []string // glob patterns of packages never touched
 	AutoReboot     bool
 	RebootWindow   string // "03:00-05:00", local time
@@ -43,7 +44,9 @@ type Config struct {
 func defaultConfig() Config {
 	host, _ := os.Hostname()
 	return Config{
+		Action:         "patch",
 		PatchMode:      "security",
+		CveNowKeyFile:  "/etc/hekim/cvenow.key",
 		Sources:        []string{"cvenow", "kev"},
 		CveNowURL:      "https://cve.now",
 		KEVURL:         "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
@@ -119,8 +122,13 @@ func loadConfig(path string) (Config, error) {
 func (c *Config) set(k, v string) error {
 	var err error
 	switch k {
+	case "action":
+		c.Action = strings.ToLower(v)
 	case "patch_mode":
 		c.PatchMode = strings.ToLower(v)
+		if c.PatchMode == "none" { // 1.0 spelling of notify-only
+			c.Action, c.PatchMode = "notify", "security"
+		}
 	case "exclude":
 		c.Exclude = splitList(v)
 	case "auto_reboot":
@@ -178,10 +186,15 @@ func (c *Config) set(k, v string) error {
 }
 
 func (c *Config) validate() error {
-	switch c.PatchMode {
-	case "security", "all", "none":
+	switch c.Action {
+	case "patch", "notify":
 	default:
-		return fmt.Errorf("patch_mode must be security, all or none")
+		return fmt.Errorf("action must be patch or notify")
+	}
+	switch c.PatchMode {
+	case "security", "all":
+	default:
+		return fmt.Errorf("patch_mode must be security or all")
 	}
 	for _, s := range c.Sources {
 		if s != "cvenow" && s != "kev" {

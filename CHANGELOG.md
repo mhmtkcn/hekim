@@ -4,6 +4,21 @@ All notable changes to Hekim are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions
 follow [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-10
+
+Some patients prefer to hear the diagnosis before the treatment.
+
+### Added
+- `action = notify`: install nothing, list every waiting update (and the CVEs it fixes) in the login notice, email and SNMP trap
+- `hekim apply`: a person installs what is waiting with one command, even on a notify host
+- The installer asks "patch or notify?", or takes `--patch` / `--notify`
+- Reports name the critical CVEs each waiting or held-back package fixes
+- The login notice shows the first 15 items and points to `hekim status` for the rest
+- The cve.now API key is read from `/etc/hekim/cvenow.key` when present, no setting needed
+
+### Changed
+- `patch_mode` now only chooses `security` or `all`; `patch_mode = none` still works and means `action = notify`
+
 ## [1.0.0] - 2026-12-10
 
 The first round of house calls.
