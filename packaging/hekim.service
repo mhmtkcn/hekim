@@ -1,0 +1,16 @@
+[Unit]
+Description=Hekim security patch run
+Documentation=https://github.com/mhmtkcn/hekim
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/hekim run
+# 2 means "patched what it could, a person is needed"; the notice, email
+# and trap carry that, so the unit itself is not marked failed.
+SuccessExitStatus=2
+TimeoutStartSec=3h
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

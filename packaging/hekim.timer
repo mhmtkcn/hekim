@@ -1,0 +1,13 @@
+[Unit]
+Description=Run Hekim twice a day
+Documentation=https://github.com/mhmtkcn/hekim
+
+[Timer]
+OnCalendar=*-*-* 06,18:00:00
+# Spread a fleet out so every host does not hit mirrors (or restart
+# services) at the same minute.
+RandomizedDelaySec=45min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

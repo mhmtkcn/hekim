@@ -1,0 +1,71 @@
+HEKIM-MIB DEFINITIONS ::= BEGIN
+
+-- Notifications sent by Hekim (https://github.com/mhmtkcn/hekim).
+-- The default base sits under net-snmp's experimental playpen arc
+-- (netSnmpPlaypen, 1.3.6.1.4.1.8072.9999.9999). If you set snmp_base_oid
+-- to an arc under your own enterprise number, change hekimMIB below to
+-- match before loading this file into your management system.
+
+IMPORTS
+    MODULE-IDENTITY, OBJECT-TYPE, NOTIFICATION-TYPE, Integer32
+        FROM SNMPv2-SMI
+    DisplayString
+        FROM SNMPv2-TC
+    netSnmpPlaypen
+        FROM NET-SNMP-MIB;
+
+hekimMIB MODULE-IDENTITY
+    LAST-UPDATED "202612100000Z"
+    ORGANIZATION "Hekim"
+    CONTACT-INFO "https://github.com/mhmtkcn/hekim"
+    DESCRIPTION  "Traps from Hekim, the Linux security patching agent."
+    REVISION     "202612100000Z"
+    DESCRIPTION  "First version."
+    ::= { netSnmpPlaypen 1 }
+
+hekimNotifications OBJECT IDENTIFIER ::= { hekimMIB 0 }
+hekimObjects       OBJECT IDENTIFIER ::= { hekimMIB 1 }
+
+hekimHost OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  accessible-for-notify
+    STATUS      current
+    DESCRIPTION "Host name of the machine that sent the trap."
+    ::= { hekimObjects 1 }
+
+hekimOutstanding OBJECT-TYPE
+    SYNTAX      Integer32 (0..2147483647)
+    MAX-ACCESS  accessible-for-notify
+    STATUS      current
+    DESCRIPTION "Number of items that need a person."
+    ::= { hekimObjects 2 }
+
+hekimRebootRequired OBJECT-TYPE
+    SYNTAX      INTEGER { yes(1), no(2) }
+    MAX-ACCESS  accessible-for-notify
+    STATUS      current
+    DESCRIPTION "Whether installed updates wait for a reboot."
+    ::= { hekimObjects 3 }
+
+hekimSummary OBJECT-TYPE
+    SYNTAX      DisplayString (SIZE (0..255))
+    MAX-ACCESS  accessible-for-notify
+    STATUS      current
+    DESCRIPTION "Short description of the open items."
+    ::= { hekimObjects 4 }
+
+hekimPatchPending NOTIFICATION-TYPE
+    OBJECTS     { hekimHost, hekimOutstanding, hekimRebootRequired, hekimSummary }
+    STATUS      current
+    DESCRIPTION "Sent on every run while the host has patches Hekim could not
+                 install, held-back security updates, critical CVEs without a
+                 distribution fix, or a pending reboot."
+    ::= { hekimNotifications 1 }
+
+hekimPatchCleared NOTIFICATION-TYPE
+    OBJECTS     { hekimHost, hekimOutstanding, hekimRebootRequired, hekimSummary }
+    STATUS      current
+    DESCRIPTION "Sent once when all open items are resolved."
+    ::= { hekimNotifications 2 }
+
+END

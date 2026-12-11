@@ -1,0 +1,5 @@
+# /etc/cron.d/hekim - for hosts without systemd (Alpine/OpenRC, Devuan,
+# containers). Twice a day with up to 45 minutes of random delay.
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+0 6,18 * * * root sleep $(awk 'BEGIN{srand(); print int(rand()*2700)}'); /usr/local/sbin/hekim run >> /var/log/hekim.log 2>&1
