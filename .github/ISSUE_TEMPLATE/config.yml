@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security problem
+    url: https://github.com/mhmtkcn/hekim/security/advisories/new
+    about: Report vulnerabilities privately, not as public issues.

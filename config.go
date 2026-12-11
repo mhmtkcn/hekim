@@ -36,6 +36,13 @@ type Config struct {
 	EmailRepeat    time.Duration
 	RequirePQ      bool
 	Mitigations    string
+	WebhookFile    string
+	MetricsFile    string
+	ScanOnly       bool // read-only scan: no changes, no notifications, no state
+	Refresh        bool // scan: refresh package lists first (root only)
+	JSON           bool // print the report as JSON
+	Quiet          bool // print nothing on stdout
+	ScanDays       int
 	MitigationsDir string
 	SNMPTargets    []string
 	SNMPVersion    string
@@ -74,6 +81,7 @@ func defaultConfig() Config {
 		SNMPUser:       "hekim",
 		RequirePQ:      true,
 		WatchDays:      7,
+		ScanDays:       3,
 	}
 }
 
@@ -198,6 +206,10 @@ func (c *Config) set(k, v string) error {
 		c.SNMPEngineID = v
 	case "mitigations":
 		c.Mitigations = strings.ToLower(v)
+	case "webhook_file":
+		c.WebhookFile = v
+	case "metrics_file":
+		c.MetricsFile = v
 	case "mitigations_dir":
 		c.MitigationsDir = v
 	case "require_pq":

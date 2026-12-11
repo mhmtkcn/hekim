@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hekim: keeps Linux servers patched against exploited CVEs</title>
+<meta name="description" content="Hekim is a small open-source tool that checks Linux servers for critical and exploited CVEs twice a day, patches or just tells you, and is post-quantum by default.">
+<style>
+body{font:17px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;margin:0;background:#0b1636;color:#e8edff}
+.wrap{max-width:860px;margin:0 auto;padding:56px 24px}
+h1{font-size:46px;margin:0;letter-spacing:-1px}h2{font-size:24px;margin:44px 0 10px}
+.lede{font-size:21px;color:#a1add0;margin:10px 0 28px}
+pre{background:#060c22;border:1px solid #2a3a6b;border-radius:12px;padding:16px 20px;overflow-x:auto;font-size:15px;color:#c9d3f5}
+a{color:#7fd8ff}.btn{display:inline-block;background:#4fd6ad;color:#0b1636;font-weight:700;padding:10px 18px;border-radius:10px;text-decoration:none;margin:0 10px 10px 0}
+.btn.alt{background:transparent;color:#e8edff;border:1px solid #2a3a6b}
+ul{padding-left:20px}li{margin:6px 0}.small{color:#7d8bb3;font-size:14px;margin-top:48px}
+</style>
+</head>
+<body><div class="wrap">
+<h1>hekim</h1>
+<p class="lede">Keeps Linux servers patched against critical and actively exploited CVEs. Twice a day it reads cve.now and CISA's exploited list, then patches your servers or just tells you what's waiting. Post-quantum by default.</p>
+<a class="btn" href="https://github.com/mhmtkcn/hekim">Source on GitHub</a><a class="btn alt" href="exploited/">Exploited on Linux this week</a><a class="btn alt" href="https://github.com/mhmtkcn/hekim/releases/latest">Download</a>
+
+<h2>Try it in ten seconds, changing nothing</h2>
+<pre>hekim scan</pre>
+<p>No root, no configuration. It tells you which exploited or critical bugs touch the software on this server right now, and which security updates are waiting.</p>
+
+<h2>What it does</h2>
+<ul>
+<li>Works with apt, dnf, yum, zypper, apk and pacman: Debian, Ubuntu, RHEL, Rocky, Alma, Fedora, SUSE, Alpine, Arch.</li>
+<li>Notify-only out of the box: login notice, email, SNMPv3, Slack, Teams, Discord, PagerDuty, Prometheus.</li>
+<li>Patch automatically, reboot in a window, or apply your own mitigations, only when you turn them on.</li>
+<li>Report cards, badges and fleet reports; a read-only MCP server for AI assistants; <code>hekim pq</code> checks your services for post-quantum TLS and SSH.</li>
+<li>One static binary, no dependencies, BSD-licensed, signed releases.</li>
+</ul>
+
+<h2>Install</h2>
+<pre># Debian / Ubuntu (amd64)
+curl -LO https://github.com/mhmtkcn/hekim/releases/latest/download/SHA512SUMS
+# pick the .deb, .rpm, .apk or Arch package for your system from the releases page,
+# check it against SHA512SUMS and its Sigstore bundle, then install it with your package manager.</pre>
+<p>Or build it: <code>git clone https://github.com/mhmtkcn/hekim &amp;&amp; cd hekim &amp;&amp; make &amp;&amp; sudo make install</code></p>
+
+<p class="small">Hekim is free software, provided as is, without warranty of any kind. Read the <a href="https://github.com/mhmtkcn/hekim/blob/main/DISCLAIMER.md">disclaimer</a> before turning on anything automatic. Made by <a href="https://mehmet.akcin.net">Mehmet Akcin</a>.</p>
+</div></body></html>

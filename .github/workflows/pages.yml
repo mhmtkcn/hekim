@@ -1,0 +1,49 @@
+# Publishes the project page and the weekly "Exploited on Linux this week"
+# page to GitHub Pages, every Monday and on demand.
+name: pages
+on:
+  schedule:
+    - cron: "17 7 * * 1"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["site/**", "weekly.go"]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Build the weekly page
+        env:
+          CVENOW_API_KEY: ${{ secrets.CVENOW_API_KEY }}
+        run: |
+          set -eu
+          go build -o hekim .
+          mkdir -p site/exploited
+          ./hekim -c /dev/null weekly --days 7 --html site/exploited/index.html
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

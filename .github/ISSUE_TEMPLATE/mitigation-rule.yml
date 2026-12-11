@@ -1,0 +1,24 @@
+name: Mitigation rule
+description: Propose a mitigation for an exploited CVE that distributions haven't fixed yet
+labels: [mitigation-rule]
+body:
+  - type: input
+    id: cve
+    attributes: { label: CVE, placeholder: CVE-2026-12345 }
+    validations: { required: true }
+  - type: input
+    id: source
+    attributes: { label: "Source for the mitigation", description: "Vendor advisory, distribution security tracker or CISA" }
+    validations: { required: true }
+  - type: textarea
+    id: rule
+    attributes: { label: The rule, render: ini }
+    validations: { required: true }
+  - type: textarea
+    id: effects
+    attributes: { label: Side effects, description: "What stops working while the rule is in place?" }
+    validations: { required: true }
+  - type: textarea
+    id: tested
+    attributes: { label: "How you tested apply and revert", description: "Distribution, version, commands run" }
+    validations: { required: true }

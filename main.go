@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-const version = "1.3.0"
+const version = "1.4.0"
 
 func logf(format string, a ...any) {
 	fmt.Fprintf(os.Stderr, "%s hekim: %s\n", time.Now().Format("2006-01-02T15:04:05Z07:00"), fmt.Sprintf(format, a...))
@@ -32,10 +32,11 @@ func logf(format string, a ...any) {
 
 // Item is one thing a human has to look at.
 type Item struct {
-	Kind    string `json:"kind"` // failed | held | nofix | reboot | error | available
-	Package string `json:"package,omitempty"`
-	CVE     string `json:"cve,omitempty"`
-	Detail  string `json:"detail"`
+	Kind      string `json:"kind"` // failed | held | nofix | reboot | error | available
+	Package   string `json:"package,omitempty"`
+	CVE       string `json:"cve,omitempty"`
+	Detail    string `json:"detail"`
+	Exploited bool   `json:"exploited,omitempty"`
 }
 
 func (i Item) String() string {
@@ -73,6 +74,8 @@ type State struct {
 	Watch         map[string]*Watch    `json:"watch"`
 	Acked         map[string]time.Time `json:"acked"`
 	Applied       map[string]Applied   `json:"applied,omitempty"` // active mitigations by rule name
+	Fixes         []Fix                `json:"fixes,omitempty"`   // how long critical CVEs stayed open
+	LastPatched   time.Time            `json:"last_patched,omitempty"`
 	EmailHash     string               `json:"email_hash"`
 	EmailAt       time.Time            `json:"email_at"`
 	Pending       bool                 `json:"pending"`
@@ -126,10 +129,27 @@ func usage() {
 usage: hekim [-c /etc/hekim/hekim.conf] [-dry-run] <command>
 
 commands:
+  scan [--json] [--refresh] [--days N]
+               read-only check: which exploited or critical CVEs touch
+               this server right now. No root, no install, changes nothing
+  scan image NAME [--json]
+               the same check inside a container image (experimental;
+               needs docker or podman)
+  pq [--json]  check whether services on this server offer post-quantum
+               key exchange (TLS with ML-KEM, SSH with mlkem768/sntrup761)
   run          check feeds, then patch or only notify, as 'action' says
                (this is what the timer runs twice a day)
   apply        install the pending updates now, even when action = notify
-  status       show the last report
+  status [--json]
+               show the last report
+  report [--html FILE] [--badge FILE] [--json] [report.json ...]
+               report card for this host, or a fleet report from the
+               report.json files of many hosts
+  mcp          read-only Model Context Protocol server on stdin/stdout,
+               for AI assistants and agents
+  weekly [--html FILE] [--days N]
+               page of critical and exploited CVEs in Linux software from
+               the last N days (default 7)
   ack CVE-ID   stop reminding about a CVE you have checked by hand
   test-notify  send a test email and SNMP trap
   snmp-info    show the SNMPv3 engine ID and the line for snmptrapd.conf
@@ -160,8 +180,35 @@ func main() {
 	}
 	cfg, err := loadConfig(*cfgPath)
 	if err != nil {
-		logf("config: %v", err)
-		os.Exit(1)
+		readOnly := cmd == "scan" || cmd == "pq" || cmd == "report" || cmd == "mcp" || cmd == "weekly"
+		if !(readOnly && os.IsPermission(errors.Unwrap(err))) && !(readOnly && os.IsPermission(err)) {
+			logf("config: %v", err)
+			os.Exit(1)
+		}
+		logf("config %s not readable; using defaults for this read-only command", *cfgPath)
+		cfg = defaultConfig()
+	}
+	sub := flag.NewFlagSet(cmd, flag.ExitOnError)
+	asJSON := sub.Bool("json", false, "print JSON")
+	refresh := sub.Bool("refresh", false, "scan: refresh package lists first (root only)")
+	days := sub.Int("days", 0, "scan: how many days of feed entries to read (3 without a cve.now key, up to 89 with one)")
+	htmlOut := sub.String("html", "", "report: write an HTML report card to this file")
+	badgeOut := sub.String("badge", "", "report: write an SVG badge to this file")
+	rest := flag.Args()[1:]
+	if cmd == "scan" && len(rest) > 0 && rest[0] == "image" {
+		if len(rest) < 2 {
+			logf("usage: hekim scan image NAME [--json]")
+			os.Exit(2)
+		}
+		img := rest[1]
+		sub.Parse(rest[2:])
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		os.Exit(scanImage(ctx, img, *asJSON))
+	}
+	if cmd != "ack" && cmd != "mitigate" {
+		sub.Parse(rest)
+		rest = sub.Args()
 	}
 	if *dry {
 		cfg.DryRun = true
@@ -169,7 +216,39 @@ func main() {
 	switch cmd {
 	case "check-config":
 		fmt.Println("configuration OK")
+	case "scan":
+		cfg.ScanOnly, cfg.JSON, cfg.Refresh = true, *asJSON, *refresh
+		if *days > 0 {
+			cfg.ScanDays = *days
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		os.Exit(run(ctx, cfg))
+	case "pq":
+		os.Exit(pqCmd(*asJSON))
+	case "mcp":
+		if err := mcpServe(cfg, os.Stdin, os.Stdout); err != nil {
+			logf("mcp: %v", err)
+			os.Exit(1)
+		}
+	case "report":
+		os.Exit(reportCmd(cfg, rest, *htmlOut, *badgeOut, *asJSON))
+	case "weekly":
+		d := *days
+		if d == 0 {
+			d = 7
+		}
+		os.Exit(weeklyCmd(cfg, *htmlOut, d))
 	case "status":
+		if *asJSON {
+			b, err := os.ReadFile(filepath.Join(cfg.StateDir, "report.json"))
+			if err != nil {
+				fmt.Println("{}")
+				os.Exit(1)
+			}
+			os.Stdout.Write(b)
+			return
+		}
 		b, err := os.ReadFile(filepath.Join(cfg.StateDir, "report.txt"))
 		if err != nil {
 			fmt.Println("no report yet; run: hekim run")
@@ -177,7 +256,10 @@ func main() {
 		}
 		os.Stdout.Write(b)
 	case "ack":
-		id := strings.ToUpper(flag.Arg(1))
+		id := ""
+		if len(rest) > 0 {
+			id = strings.ToUpper(rest[0])
+		}
 		if !strings.HasPrefix(id, "CVE-") {
 			logf("usage: hekim ack CVE-YYYY-NNNN")
 			os.Exit(2)
@@ -198,15 +280,16 @@ func main() {
 		host, _ := os.Hostname()
 		err1 := sendEmail(cfg, "[hekim] test from "+host, "This is a test message from hekim on "+host+".\n")
 		err2 := trap(cfg, Trap{Pending: false, Host: host, Summary: "hekim test notification"})
-		if err1 != nil || err2 != nil {
-			logf("email: %v, snmp: %v", err1, err2)
+		err3 := sendHooks(cfg, Report{Host: host, Grade: "A", Score: 100, Checked: time.Now()}, "hekim test notification", false)
+		if err1 != nil || err2 != nil || err3 != nil {
+			logf("email: %v, snmp: %v, webhooks: %v", err1, err2, err3)
 			os.Exit(1)
 		}
-		fmt.Println("test email and trap sent")
+		fmt.Println("test email, trap and webhooks sent (where configured)")
 	case "mitigate":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		os.Exit(mitigateCmd(ctx, cfg, flag.Args()[1:]))
+		os.Exit(mitigateCmd(ctx, cfg, rest))
 	case "run", "apply":
 		if cmd == "apply" {
 			cfg.Action = "patch" // a person asked for it, so patch this once
@@ -280,23 +363,39 @@ func feedWindow(last time.Time, haveKey bool, now time.Time) time.Time {
 }
 
 func run(ctx context.Context, c Config) int {
-	if os.Geteuid() != 0 && !c.DryRun {
-		logf("must run as root (or use -dry-run)")
-		return 1
-	}
-	if err := os.MkdirAll(c.StateDir, 0o750); err != nil {
-		logf("%v", err)
-		return 1
-	}
-	lk, err := lock(c.StateDir)
-	if err != nil {
-		logf("%v", err)
-		return 1
-	}
-	defer lk.Close()
-
 	now := time.Now()
-	st := loadState(c.StateDir)
+	var st *State
+	if c.ScanOnly {
+		// A scan changes nothing: no patching, no mitigations, no login
+		// notice, no notifications, no state written, no root needed.
+		c.Action, c.Mitigations, c.MOTD = "notify", "off", false
+		c.DryRun = true
+		st = &State{Watch: map[string]*Watch{}, Acked: map[string]time.Time{}, Applied: map[string]Applied{}}
+		if old := loadState(c.StateDir); old != nil {
+			st.Acked = old.Acked
+		}
+		days := c.ScanDays
+		if days < 1 {
+			days = 3
+		}
+		st.LastFeedCheck = now.Add(-time.Duration(days) * 24 * time.Hour)
+	} else {
+		if os.Geteuid() != 0 && !c.DryRun {
+			logf("must run as root (or use -dry-run, or 'hekim scan' for a read-only check)")
+			return 1
+		}
+		if err := os.MkdirAll(c.StateDir, 0o750); err != nil {
+			logf("%v", err)
+			return 1
+		}
+		lk, err := lock(c.StateDir)
+		if err != nil {
+			logf("%v", err)
+			return 1
+		}
+		defer lk.Close()
+		st = loadState(c.StateDir)
+	}
 	host, _ := os.Hostname()
 	osr := readOSRelease()
 	r := &Runner{Timeout: c.CommandTimeout, DryRun: c.DryRun,
@@ -314,8 +413,18 @@ func run(ctx context.Context, c Config) int {
 		logf("CAUTION: automatic changes are enabled (action=%s, mitigations=%s). Provided as is, without warranty; see DISCLAIMER.md", c.Action, c.Mitigations)
 	}
 
-	if err := pm.Refresh(ctx); err != nil {
-		add(Item{Kind: "error", Detail: "refreshing package lists failed: " + err.Error()})
+	switch {
+	case !c.ScanOnly:
+		if err := pm.Refresh(ctx); err != nil {
+			add(Item{Kind: "error", Detail: "refreshing package lists failed: " + err.Error()})
+		}
+	case c.Refresh && os.Geteuid() == 0:
+		// a scan may refresh package lists (harmless metadata) but nothing else
+		r.DryRun = false
+		if err := pm.Refresh(ctx); err != nil {
+			logf("refreshing package lists failed: %v", err)
+		}
+		r.DryRun = true
 	}
 	installedList, err := pm.Installed(ctx)
 	if err != nil {
@@ -406,6 +515,8 @@ func run(ctx context.Context, c Config) int {
 	}
 	if applyErr != nil {
 		add(Item{Kind: "error", Detail: "package manager reported a failure: " + applyErr.Error()})
+	} else if c.Action == "patch" && len(before) > 0 && !c.DryRun {
+		st.LastPatched = now
 	}
 
 	// 3. Check what is still open.
@@ -422,6 +533,14 @@ func run(ctx context.Context, c Config) int {
 			pkgCVEs[p] = append(pkgCVEs[p], id)
 		}
 	}
+	kevPkg := map[string]bool{}
+	for _, w := range st.Watch {
+		if w.KEV {
+			for _, p := range w.Packages {
+				kevPkg[p] = true
+			}
+		}
+	}
 	stillPending := map[string]bool{}
 	for _, u := range after {
 		stillPending[u.Name] = true
@@ -436,13 +555,13 @@ func run(ctx context.Context, c Config) int {
 		}
 		switch {
 		case c.excluded(u.Name):
-			add(Item{Kind: "held", Package: u.Name, CVE: cve, Detail: kind + " available but the package is on the exclude list"})
+			add(Item{Kind: "held", Package: u.Name, CVE: cve, Exploited: kevPkg[u.Name], Detail: kind + " available but the package is on the exclude list"})
 		case c.Action == "notify":
-			add(Item{Kind: "available", Package: u.Name, CVE: cve, Detail: kind + " waiting; install with: sudo hekim apply"})
+			add(Item{Kind: "available", Package: u.Name, CVE: cve, Exploited: kevPkg[u.Name], Detail: kind + " waiting; install with: sudo hekim apply"})
 		case c.DryRun:
-			add(Item{Kind: "held", Package: u.Name, CVE: cve, Detail: "would be installed (dry run)"})
+			add(Item{Kind: "held", Package: u.Name, CVE: cve, Exploited: kevPkg[u.Name], Detail: "would be installed (dry run)"})
 		default:
-			add(Item{Kind: "failed", Package: u.Name, CVE: cve, Detail: kind + " is still not installed after patching"})
+			add(Item{Kind: "failed", Package: u.Name, CVE: cve, Exploited: kevPkg[u.Name], Detail: kind + " is still not installed after patching"})
 		}
 	}
 
@@ -469,6 +588,12 @@ func run(ctx context.Context, c Config) int {
 		if state == CVEFixed {
 			logf("%s: distro reports fixed or not affected", id)
 			fixed[id] = true
+			if !c.ScanOnly {
+				st.Fixes = append(st.Fixes, Fix{CVE: id, Hours: now.Sub(w.First).Hours(), At: now})
+				if len(st.Fixes) > 100 {
+					st.Fixes = st.Fixes[len(st.Fixes)-100:]
+				}
+			}
 			delete(st.Watch, id)
 			continue
 		}
@@ -499,7 +624,7 @@ func run(ctx context.Context, c Config) int {
 			extra += " Vendor advisory or upstream fix: " + strings.Join(w.Links, " ")
 		}
 		noFix = append(noFix, id)
-		add(Item{Kind: "nofix", CVE: id, Package: strings.Join(w.Packages, ","),
+		add(Item{Kind: "nofix", CVE: id, Package: strings.Join(w.Packages, ","), Exploited: w.KEV,
 			Detail: fmt.Sprintf("%s.%s The distribution has no update for it yet.%s Once the installed version is fixed or mitigated, run: hekim ack %s", trimTitle(w.Title), exploited, extra, id)})
 	}
 
@@ -560,32 +685,74 @@ func finish(ctx context.Context, c Config, st *State, host string, osr OSRelease
 	if pm != nil {
 		pmName = pm.Name()
 	}
+	sort.SliceStable(items, func(a, b int) bool { return items[a].String() < items[b].String() })
 	var lines []string
 	for _, i := range items {
 		lines = append(lines, i.String())
 	}
-	sort.Strings(lines)
 
-	var rep strings.Builder
-	fmt.Fprintf(&rep, "Host:    %s (%s, %s)\n", host, osr.Pretty, pmName)
-	fmt.Fprintf(&rep, "Checked: %s by hekim %s, action=%s, scope=%s\n", now.Format("2006-01-02 15:04 MST"), version, c.Action, c.PatchMode)
-	if len(lines) == 0 {
-		rep.WriteString("Status:  OK, nothing needs attention\n")
-	} else {
-		fmt.Fprintf(&rep, "Status:  %d item(s) need a person\n\n", len(lines))
-		for n, l := range lines {
-			fmt.Fprintf(&rep, " %d. %s\n", n+1, l)
-		}
-		if c.Action == "notify" {
-			rep.WriteString("\nThis host is set to notify only. To install the waiting updates now: sudo hekim apply\n")
-		}
-		rep.WriteString("\nFix the items above, then run 'hekim run' to clear this notice.\nDetails: 'hekim status' and the system journal (journalctl -u hekim).\n")
+	sc, grade, exploited := score(items)
+	rep := Report{Host: host, OS: osr.Pretty, PackageManager: pmName, Version: version, Checked: now,
+		Action: c.Action, Scope: c.PatchMode, Items: items, Reboot: reboot, Exploited: exploited,
+		Score: sc, Grade: grade, Mitigations: len(st.Applied), LastPatched: st.LastPatched}
+	if rep.Items == nil {
+		rep.Items = []Item{}
 	}
-	report := rep.String()
-	_ = os.WriteFile(filepath.Join(c.StateDir, "report.txt"), []byte(report), 0o644)
-	fmt.Print(report)
+	if len(st.Fixes) > 0 {
+		rep.MedianHoursToFix, rep.FixesMeasured = median(st.Fixes), len(st.Fixes)
+	}
+	lastReport = rep
 
+	var b strings.Builder
+	fmt.Fprintf(&b, "Host:    %s (%s, %s)\n", host, osr.Pretty, pmName)
+	mode := fmt.Sprintf("action=%s, scope=%s", c.Action, c.PatchMode)
+	if c.ScanOnly {
+		mode = "read-only scan"
+	}
+	fmt.Fprintf(&b, "Checked: %s by hekim %s, %s\n", now.Format("2006-01-02 15:04 MST"), version, mode)
+	fmt.Fprintf(&b, "Grade:   %s · %d/100, %d exploited still open\n", grade, sc, exploited)
+	if len(lines) == 0 {
+		b.WriteString("Status:  OK, nothing needs attention\n")
+	} else {
+		fmt.Fprintf(&b, "Status:  %d item(s) need a person\n\n", len(lines))
+		for n, l := range lines {
+			fmt.Fprintf(&b, " %d. %s\n", n+1, l)
+		}
+		switch {
+		case c.ScanOnly:
+			b.WriteString("\nThis was a read-only scan; nothing was changed. Install the waiting updates with your package manager, or install Hekim to keep watching.\n")
+		case c.Action == "notify":
+			b.WriteString("\nThis host is set to notify only. To install the waiting updates now: sudo hekim apply\n")
+		}
+		if !c.ScanOnly {
+			b.WriteString("\nFix the items above, then run 'hekim run' to clear this notice.\nDetails: 'hekim status' and the system journal (journalctl -u hekim).\n")
+		}
+	}
+	report := b.String()
+	if !c.Quiet {
+		if c.JSON {
+			out, _ := json.MarshalIndent(rep, "", "  ")
+			fmt.Println(string(out))
+		} else {
+			fmt.Print(report)
+		}
+	}
 	pending := len(lines) > 0
+	code := 0
+	if pending {
+		code = 2
+	}
+	if c.ScanOnly {
+		return code
+	}
+
+	_ = os.WriteFile(filepath.Join(c.StateDir, "report.txt"), []byte(report), 0o644)
+	if js, err := json.MarshalIndent(rep, "", "  "); err == nil {
+		_ = os.WriteFile(filepath.Join(c.StateDir, "report.json"), js, 0o644)
+	}
+	if err := writeMetrics(c, rep); err != nil {
+		logf("metrics: %v", err)
+	}
 	if c.MOTD {
 		motd := ""
 		if pending {
@@ -607,9 +774,15 @@ func finish(ctx context.Context, c Config, st *State, host string, osr OSRelease
 		}
 		if hash != st.EmailHash || now.Sub(st.EmailAt) >= c.EmailRepeat {
 			subj := fmt.Sprintf("[hekim] %s: %d item(s) need manual patching", host, len(lines))
-			if err := sendEmail(c, subj, report); err != nil {
-				logf("email: %v%s", err, pqHint(c, err))
-			} else if !c.DryRun {
+			errMail := sendEmail(c, subj, report)
+			if errMail != nil {
+				logf("email: %v%s", errMail, pqHint(c, errMail))
+			}
+			errHook := sendHooks(c, rep, report, true)
+			if errHook != nil {
+				logf("webhooks: %v", errHook)
+			}
+			if (errMail == nil || errHook == nil) && !c.DryRun {
 				st.EmailHash, st.EmailAt = hash, now
 			}
 		}
@@ -621,6 +794,9 @@ func finish(ctx context.Context, c Config, st *State, host string, osr OSRelease
 		if err := sendEmail(c, "[hekim] "+host+": all clear", report); err != nil {
 			logf("email: %v", err)
 		}
+		if err := sendHooks(c, rep, report, false); err != nil {
+			logf("webhooks: %v", err)
+		}
 		st.EmailHash = ""
 	}
 
@@ -630,10 +806,7 @@ func finish(ctx context.Context, c Config, st *State, host string, osr OSRelease
 			logf("state: %v", err)
 		}
 	}
-	if pending {
-		return 2
-	}
-	return 0
+	return code
 }
 
 // shortReport keeps the login notice readable when many updates wait:
@@ -669,4 +842,44 @@ func pqHint(c Config, err error) string {
 		return " (the server may not support post-quantum TLS with ML-KEM; Hekim requires it because require_pq = yes)"
 	}
 	return ""
+}
+
+func reportCmd(c Config, files []string, htmlOut, badgeOut string, asJSON bool) int {
+	if len(files) == 0 {
+		files = []string{filepath.Join(c.StateDir, "report.json")}
+	}
+	rs, err := loadReports(files)
+	if err != nil {
+		logf("%v (run 'hekim run' first, or pass report.json files from your hosts)", err)
+		return 1
+	}
+	if htmlOut != "" {
+		if err := os.WriteFile(htmlOut, []byte(reportHTML(rs)), 0o644); err != nil {
+			logf("%v", err)
+			return 1
+		}
+		fmt.Println("wrote", htmlOut)
+	}
+	if badgeOut != "" {
+		if len(rs) != 1 {
+			logf("--badge needs exactly one report")
+			return 1
+		}
+		if err := os.WriteFile(badgeOut, []byte(badgeSVG(rs[0])), 0o644); err != nil {
+			logf("%v", err)
+			return 1
+		}
+		fmt.Println("wrote", badgeOut)
+	}
+	if asJSON || (htmlOut == "" && badgeOut == "") {
+		for _, r := range rs {
+			if asJSON {
+				b, _ := json.MarshalIndent(r, "", "  ")
+				fmt.Println(string(b))
+				continue
+			}
+			fmt.Printf("%-28s grade %s · %3d   exploited open %d   items %d   checked %s\n", r.Host, r.Grade, r.Score, r.Exploited, len(r.Items), ago(r.Checked))
+		}
+	}
+	return 0
 }

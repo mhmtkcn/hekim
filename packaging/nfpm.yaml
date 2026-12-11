@@ -1,0 +1,57 @@
+# Packages for Debian/Ubuntu (.deb), RHEL/Fedora/SUSE (.rpm), Alpine (.apk)
+# and Arch (.pkg.tar.zst). Built by .github/workflows/release.yml.
+name: hekim
+arch: ${NFPM_ARCH}
+platform: linux
+version: ${VERSION}
+maintainer: Mehmet Akcin <mehmet@akcin.net>
+description: |
+  Keeps Linux servers patched against critical and exploited CVEs.
+  Reads cve.now and CISA KEV twice a day and reports what needs a person by
+  login notice, email, SNMPv3 and webhooks. Notify-only by default.
+vendor: Mehmet Akcin
+homepage: https://github.com/mhmtkcn/hekim
+license: BSD-3-Clause
+contents:
+  - src: ./dist/hekim-linux-${GOARCH}
+    dst: /usr/sbin/hekim
+    file_info: { mode: 0755 }
+  - src: ./packaging/hekim.conf
+    dst: /etc/hekim/hekim.conf
+    type: config|noreplace
+    file_info: { mode: 0640 }
+  - src: ./packaging/hekim.service
+    dst: /usr/lib/systemd/system/hekim.service
+    packager: deb
+  - src: ./packaging/hekim.service
+    dst: /usr/lib/systemd/system/hekim.service
+    packager: rpm
+  - src: ./packaging/hekim.service
+    dst: /usr/lib/systemd/system/hekim.service
+    packager: archlinux
+  - src: ./packaging/hekim.timer
+    dst: /usr/lib/systemd/system/hekim.timer
+    packager: deb
+  - src: ./packaging/hekim.timer
+    dst: /usr/lib/systemd/system/hekim.timer
+    packager: rpm
+  - src: ./packaging/hekim.timer
+    dst: /usr/lib/systemd/system/hekim.timer
+    packager: archlinux
+  - src: ./mib/HEKIM-MIB.txt
+    dst: /usr/share/snmp/mibs/HEKIM-MIB.txt
+  - src: ./packaging/mitigations.d.example/*.conf
+    dst: /usr/share/doc/hekim/mitigations.d.example/
+  - src: ./DISCLAIMER.md
+    dst: /usr/share/doc/hekim/DISCLAIMER.md
+  - src: ./README.md
+    dst: /usr/share/doc/hekim/README.md
+  - dst: /etc/hekim/mitigations.d
+    type: dir
+    file_info: { mode: 0755 }
+  - dst: /var/lib/hekim
+    type: dir
+    file_info: { mode: 0750 }
+scripts:
+  postinstall: ./packaging/postinstall.sh
+  preremove: ./packaging/preremove.sh

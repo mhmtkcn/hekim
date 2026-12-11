@@ -1,0 +1,78 @@
+# Builds and signs everything for a release when one is published on
+# GitHub: static binaries for 7 architectures, .deb/.rpm/.apk/Arch
+# packages for amd64 and arm64, SHA-512 sums, Sigstore keyless signatures
+# and GitHub build provenance. Nothing here holds a long-lived key.
+name: release
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build, e.g. v1.4.0"
+        required: true
+
+permissions:
+  contents: write      # upload release assets
+  id-token: write      # Sigstore keyless signing and provenance
+  attestations: write  # GitHub build provenance
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Test
+        run: go vet ./... && go test -count=1 ./...
+      - name: Build static binaries
+        run: |
+          set -eu
+          mkdir -p dist
+          for a in amd64 arm64 386 arm riscv64 ppc64le s390x; do
+            GOARM=7 CGO_ENABLED=0 GOOS=linux GOARCH=$a \
+              go build -trimpath -ldflags="-s -w" -o dist/hekim-linux-$a .
+          done
+          ./dist/hekim-linux-amd64 version
+      - name: Build packages
+        run: |
+          set -eu
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.41.0
+          export VERSION="${TAG#v}"
+          for GOARCH in amd64 arm64; do
+            export GOARCH NFPM_ARCH=$GOARCH
+            envsubst < packaging/nfpm.yaml > /tmp/nfpm-$GOARCH.yaml
+            for p in deb rpm apk archlinux; do
+              "$(go env GOPATH)/bin/nfpm" package --config /tmp/nfpm-$GOARCH.yaml --packager $p --target dist/
+            done
+          done
+          ls -l dist
+      - name: Checksums
+        run: cd dist && sha512sum * > SHA512SUMS && cat SHA512SUMS
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign with Sigstore (keyless)
+        run: |
+          set -eu
+          cd dist
+          for f in *; do
+            case "$f" in *.sigstore.json) continue;; esac
+            cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
+          done
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/hekim-linux-*
+            dist/*.deb
+            dist/*.rpm
+            dist/*.apk
+            dist/*.pkg.tar.zst
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dist/* --clobber

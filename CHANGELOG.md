@@ -4,6 +4,22 @@ All notable changes to Hekim are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions
 follow [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] - 2026-12-10
+
+House calls, without the house call.
+
+### Added
+- `hekim scan`: read-only check in seconds, no root, no config, writes nothing; `--json`, `--days N`, `--refresh`
+- `hekim scan image NAME` (experimental): the same check inside a container image, via docker or podman
+- `hekim report`: HTML report card, SVG badge, and fleet report from many hosts' `report.json`; every run now writes `report.json`
+- Score and grade (0-100, A-F), "exploited still open" count, and time to fix (median hours a critical CVE stayed open)
+- Webhooks: Slack, Microsoft Teams (Workflows), Discord, PagerDuty (trigger and resolve) and generic JSON, from a root-only `webhook_file`; URLs are redacted from logs
+- Prometheus metrics through node_exporter's textfile collector, and a Grafana dashboard
+- `hekim pq`: post-quantum check of TLS, SMTP STARTTLS and SSH services on the host; tested against OpenSSH 9.6 (post-quantum) and OpenSSL 3.0 (classical)
+- `hekim mcp`: read-only Model Context Protocol server with four tools for AI assistants
+- `hekim weekly`: public page of critical and exploited CVEs in Linux software, published weekly
+- Release pipeline: static binaries for 7 architectures, .deb, .rpm, .apk and Arch packages, SHA-512 sums, Sigstore signatures and build provenance
+
 ## [1.3.0] - 2026-12-10
 
 First, do no harm.

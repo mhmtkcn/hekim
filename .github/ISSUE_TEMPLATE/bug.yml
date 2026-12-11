@@ -1,0 +1,16 @@
+name: Bug
+description: Something doesn't work as documented
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes: { label: "hekim version", description: "Output of hekim version" }
+    validations: { required: true }
+  - type: input
+    id: distro
+    attributes: { label: "Distribution and version", placeholder: "Rocky Linux 9.5" }
+    validations: { required: true }
+  - type: textarea
+    id: what
+    attributes: { label: "What happened, and what you expected", description: "Include `hekim scan` or journal output; remove hostnames or secrets first" }
+    validations: { required: true }

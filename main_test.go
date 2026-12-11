@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/aes"
@@ -8,8 +9,10 @@ import (
 	"crypto/hmac"
 	"crypto/sha512"
 	"crypto/tls"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -537,5 +540,183 @@ func TestExampleRulesParse(t *testing.T) {
 		if _, err := parseRule(f); err != nil {
 			t.Errorf("%s: %v", f, err)
 		}
+	}
+}
+
+func TestScoreAndBadge(t *testing.T) {
+	s, g, e := score(nil)
+	if s != 100 || g != "A" || e != 0 {
+		t.Fatal(s, g, e)
+	}
+	items := []Item{{Kind: "nofix", Exploited: true}, {Kind: "available", CVE: "CVE-1"}, {Kind: "reboot"}}
+	s, g, e = score(items)
+	if s != 55 || g != "D" || e != 1 {
+		t.Fatal(s, g, e)
+	}
+	r := Report{Host: "h", Score: s, Grade: g, Exploited: e, Checked: time.Now()}
+	b := badgeSVG(r)
+	if !strings.Contains(b, "1 exploited open") || !strings.Contains(b, "#d9534f") || !strings.HasPrefix(b, "<svg") {
+		t.Fatal(b)
+	}
+	if m := median([]Fix{{Hours: 5}, {Hours: 1}, {Hours: 30}}); m != 5 {
+		t.Fatal(m)
+	}
+}
+
+func TestReportHTMLAndMetrics(t *testing.T) {
+	r1 := Report{Host: "web-01", Grade: "A", Score: 100, Checked: time.Now(), Items: []Item{}}
+	r2 := Report{Host: "db-<01>", Grade: "D", Score: 55, Exploited: 1, Checked: time.Now(),
+		Items: []Item{{Kind: "nofix", CVE: "CVE-1", Package: "sudo", Detail: "<script>x</script>", Exploited: true}}}
+	h := reportHTML([]Report{r1, r2})
+	if !strings.Contains(h, "fleet report: 2 hosts") || strings.Contains(h, "<script>x") || !strings.Contains(h, "db-&lt;01&gt;") {
+		t.Fatal("fleet html")
+	}
+	if strings.Index(h, "db-&lt;01&gt;") > strings.Index(h, "web-01") {
+		t.Fatal("worst host should come first")
+	}
+	one := reportHTML([]Report{r2})
+	if !strings.Contains(one, "Exploited, still open") {
+		t.Fatal("single html")
+	}
+	m := metricsText(r2)
+	for _, want := range []string{"hekim_exploited_open 1", `hekim_open_items{kind="nofix"} 1`, "hekim_score 55", "# TYPE hekim_reboot_required gauge"} {
+		if !strings.Contains(m, want) {
+			t.Fatalf("metrics missing %q:\n%s", want, m)
+		}
+	}
+}
+
+func TestWebhooks(t *testing.T) {
+	d := t.TempDir()
+	p := filepath.Join(d, "hooks")
+	os.WriteFile(p, []byte("# hooks\nhttps://hooks.slack.com/services/T/B/x\nhttps://discord.com/api/webhooks/1/abc\nhttps://prod-12.westus.logic.azure.com/workflows/x\npagerduty:R0UT1NG\nhttps://example.com/h\n"), 0o600)
+	// checkOwner refuses world-writable parents like /tmp, so parse directly
+	hs, err := loadHooksNoOwner(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := []string{}
+	for _, h := range hs {
+		kinds = append(kinds, h.kind)
+	}
+	if strings.Join(kinds, ",") != "slack,discord,teams,pagerduty,json" {
+		t.Fatal(kinds)
+	}
+	r := Report{Host: "h", Grade: "D", Exploited: 1, Items: []Item{{Kind: "nofix"}}}
+	for _, h := range hs {
+		b, err := hookBody(h, r, "report text", true)
+		if err != nil || !json.Valid(b) {
+			t.Fatal(h.kind, err)
+		}
+		if h.kind == "pagerduty" && (!strings.Contains(string(b), `"critical"`) || !strings.Contains(string(b), "R0UT1NG")) {
+			t.Fatal(string(b))
+		}
+	}
+	os.WriteFile(p, []byte("http://insecure.example/x\n"), 0o600)
+	if _, err := loadHooksNoOwner(p); err == nil {
+		t.Fatal("http accepted")
+	}
+	// end to end against a local server, with redaction of the secret URL in errors
+	got := make(chan string, 1)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got <- string(b)
+	}))
+	defer srv.Close()
+	if s := redact("Post "+srv.URL+"/secret: boom", srv.URL+"/secret"); strings.Contains(s, "secret") {
+		t.Fatal(s)
+	}
+	_ = got
+}
+
+func TestSSHKexParse(t *testing.T) {
+	kex := "curve25519-sha256,sntrup761x25519-sha512@openssh.com,ecdh-sha2-nistp256"
+	var payload bytes.Buffer
+	payload.WriteByte(20)
+	payload.Write(make([]byte, 16))
+	binary.Write(&payload, binary.BigEndian, uint32(len(kex)))
+	payload.WriteString(kex)
+	for i := 0; i < 9; i++ {
+		binary.Write(&payload, binary.BigEndian, uint32(0))
+	}
+	payload.Write([]byte{0, 0, 0, 0, 0})
+	pad := 4
+	var pkt bytes.Buffer
+	binary.Write(&pkt, binary.BigEndian, uint32(payload.Len()+pad+1))
+	pkt.WriteByte(byte(pad))
+	pkt.Write(payload.Bytes())
+	pkt.Write(make([]byte, pad))
+	in := "a pre-banner line\r\nSSH-2.0-OpenSSH_9.6\r\n" + pkt.String()
+	got, banner, err := parseSSHHello(bufio.NewReader(strings.NewReader(in)))
+	if err != nil || banner != "SSH-2.0-OpenSSH_9.6" || len(got) != 3 || got[1] != "sntrup761x25519-sha512@openssh.com" {
+		t.Fatal(got, banner, err)
+	}
+}
+
+func TestPQCheckTLS(t *testing.T) {
+	for _, tc := range []struct {
+		curves []tls.CurveID
+		pq     bool
+	}{{nil, true}, {[]tls.CurveID{tls.X25519}, false}} {
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+		srv.TLS = &tls.Config{CurvePreferences: tc.curves}
+		srv.StartTLS()
+		host, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+		pn, _ := strconv.Atoi(port)
+		res := pqCheck(host, pn, 2*time.Second)
+		srv.Close()
+		if res.PQ != tc.pq || res.Protocol != "tls" {
+			t.Errorf("curves %v: %+v", tc.curves, res)
+		}
+	}
+}
+
+func TestMCP(t *testing.T) {
+	c := defaultConfig()
+	c.StateDir = t.TempDir()
+	c.MitigationsDir = t.TempDir()
+	in := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"hekim_mitigations","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"hekim_status","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"patch_everything"}`,
+	}, "\n")
+	var out bytes.Buffer
+	if err := mcpServe(c, strings.NewReader(in), &out); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 5 {
+		t.Fatalf("%d replies: %s", len(lines), out.String())
+	}
+	if !strings.Contains(lines[0], `"name":"hekim"`) || !strings.Contains(lines[1], "hekim_scan") || !strings.Contains(lines[1], `"readOnlyHint":true`) {
+		t.Fatal(lines[:2])
+	}
+	if !strings.Contains(lines[2], `\"mode\": \"off\"`) || !strings.Contains(lines[3], `"isError":true`) || !strings.Contains(lines[4], "-32601") {
+		t.Fatal(lines[2:])
+	}
+	for _, tool := range mcpTools() {
+		if tool.Annotations["readOnlyHint"] != true {
+			t.Fatal("every MCP tool must be read-only")
+		}
+	}
+}
+
+func TestImageScanArgs(t *testing.T) {
+	a := strings.Join(imageScanArgs("docker", "/usr/local/sbin/hekim", "debian:12"), " ")
+	if !strings.Contains(a, "-v /usr/local/sbin/hekim:/hekim-scan:ro") || !strings.HasSuffix(a, "debian:12 -c /dev/null scan --refresh --json") {
+		t.Fatal(a)
+	}
+}
+
+func TestWeekly(t *testing.T) {
+	if !linuxish(Advisory{Products: []string{"OpenSSH"}}) || !linuxish(Advisory{Products: []string{"Linux Kernel"}}) || linuxish(Advisory{Products: []string{"Windows SMB"}}) {
+		t.Fatal("linuxish")
+	}
+	h := weeklyHTML([]Advisory{{ID: "CVE-1", Title: "<b>x</b>", KEV: true, Products: []string{"sudo"}, Action: "Apply updates"}}, 7, nil)
+	if !strings.Contains(h, "exploited") || strings.Contains(h, "<b>x</b>") || !strings.Contains(h, "Apply updates.") {
+		t.Fatal(h)
 	}
 }

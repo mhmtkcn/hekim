@@ -1,0 +1,20 @@
+#cloud-config
+# Installs Hekim in notify-only mode on first boot. Paste into your cloud
+# provider's user data. Provided as is, without warranty; see DISCLAIMER.md.
+runcmd:
+  - |
+    set -eu
+    V=1.4.0
+    case "$(uname -m)" in x86_64) A=amd64;; aarch64) A=arm64;; *) echo "unsupported arch"; exit 1;; esac
+    cd /tmp
+    curl -fsSLO "https://github.com/mhmtkcn/hekim/releases/download/v$V/hekim-linux-$A"
+    curl -fsSLO "https://github.com/mhmtkcn/hekim/releases/download/v$V/SHA512SUMS"
+    grep " hekim-linux-$A\$" SHA512SUMS | sha512sum -c -
+    install -m 0755 "hekim-linux-$A" /usr/local/sbin/hekim
+    install -d -m 0750 /etc/hekim /var/lib/hekim
+    install -d -m 0755 /etc/hekim/mitigations.d
+    curl -fsSL "https://raw.githubusercontent.com/mhmtkcn/hekim/v$V/packaging/hekim.conf" -o /etc/hekim/hekim.conf
+    curl -fsSL "https://raw.githubusercontent.com/mhmtkcn/hekim/v$V/packaging/hekim.service" | sed 's|/usr/sbin/hekim|/usr/local/sbin/hekim|' > /etc/systemd/system/hekim.service
+    curl -fsSL "https://raw.githubusercontent.com/mhmtkcn/hekim/v$V/packaging/hekim.timer" -o /etc/systemd/system/hekim.timer
+    systemctl daemon-reload
+    systemctl enable --now hekim.timer

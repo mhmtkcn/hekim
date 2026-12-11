@@ -12,6 +12,8 @@ distribution has published, and when it can't fix something on its own it
 tells you three ways: a notice when you log in, an email, and an SNMP trap
 to your monitoring system.
 
+![hekim scan, hekim pq and hekim report in a terminal](docs/demo.svg)
+
 You choose, per host, whether Hekim patches on its own or only tells
 people what's waiting so a person installs it with one command. Every
 connection it makes is post-quantum by default.
@@ -71,7 +73,55 @@ another server to look after.
 A run exits with `0` when nothing needs attention, `2` when a person is
 needed, and `1` when it couldn't run at all.
 
+## Try it in ten seconds, changing nothing
+
+```sh
+hekim scan
+```
+
+No root, no configuration, no install beyond the binary. It answers one
+question: which critical or actively exploited vulnerabilities touch the
+software on this server right now, and which security updates are
+waiting. It changes nothing and writes nothing. Add `--json` for scripts,
+or `--days 30` to look further back (needs a cve.now key beyond 3 days).
+
+```
+Host:    web-01 (Debian GNU/Linux 12 (bookworm), apt)
+Checked: 2026-12-10 21:39 UTC by hekim 1.4.0, read-only scan
+Grade:   D · 55/100, 1 exploited still open
+Status:  2 item(s) need a person
+
+ 1. UPDATE READY CVE-2024-6387 [openssh-server]: security update waiting ...
+ 2. CHECK CVE CVE-2026-xxxx [sudo]: ... Exploited in the wild. ...
+```
+
+Container images work the same way (experimental, needs docker or
+podman): `hekim scan image nginx:latest`. Hekim runs its own static binary
+inside a throwaway container so the image's package manager answers.
+
 ## Install
+
+**Packages.** Every [release](https://github.com/mhmtkcn/hekim/releases/latest)
+has .deb, .rpm, .apk and Arch packages for amd64 and arm64, static
+binaries for amd64, arm64, 386, armv7, riscv64, ppc64le and s390x, a
+`SHA512SUMS` file, a Sigstore signature bundle for every file, and GitHub
+build provenance. Packages install in notify-only mode and enable the
+twice-daily timer.
+
+```sh
+# check a download before installing it
+sha512sum -c --ignore-missing SHA512SUMS
+cosign verify-blob --bundle hekim_1.4.0_amd64.deb.sigstore.json \
+  --certificate-identity-regexp '^https://github.com/mhmtkcn/hekim/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com hekim_1.4.0_amd64.deb
+gh attestation verify hekim_1.4.0_amd64.deb --repo mhmtkcn/hekim
+```
+
+Fleet installs: an [Ansible role](contrib/ansible) and a
+[cloud-init snippet](contrib/cloud-init/hekim.yaml), both checking
+`SHA512SUMS` before installing.
+
+**From source:**
 
 ```sh
 git clone https://github.com/mhmtkcn/hekim && cd hekim
@@ -109,6 +159,69 @@ type `yes` before it turns on automatic patching.
 `patch_mode` decides which updates count: `security` (the default) or
 `all`. Version 1.0's `patch_mode = none` still works and means
 `action = notify`.
+
+## Report cards, badges and fleet reports
+
+Every run writes `report.json` in the state directory.
+
+```sh
+hekim report --html card.html --badge badge.svg     # this host
+hekim report --html fleet.html web-*.json db-*.json # many hosts, worst first
+```
+
+The badge reads like `hekim | 0 exploited open · A`. The fleet report is
+one page meant for the person who asks "are we patched?": a grade per
+host, exploited bugs still open, and every open item. Hekim also measures
+**time to fix**: how many hours each critical CVE stayed open on the host,
+from the run that first saw it to the run that found it fixed.
+
+## Slack, Teams, Discord, PagerDuty and Prometheus
+
+- **Webhooks:** put one URL per line in a root-only file and point
+  `webhook_file` at it. Slack, Teams (Workflows), Discord and generic JSON
+  are detected from the URL; PagerDuty is `pagerduty:<routing key>` and
+  resolves itself when the host is clean again. Webhook URLs are secrets,
+  so they never go in `hekim.conf` and never appear in logs.
+- **Prometheus:** if node_exporter's textfile collector directory exists,
+  Hekim writes `hekim.prom` there on every run: open items by kind,
+  exploited bugs still open, reboot needed, score, mitigations in place
+  and median time to fix. A Grafana dashboard is in
+  [`contrib/grafana`](contrib/grafana).
+
+## Post-quantum check for your own services
+
+```sh
+hekim pq
+```
+
+Checks every service listening on the server and says whether it offers
+post-quantum key exchange: TLS (HTTPS, IMAPS, SMTP with STARTTLS) for
+hybrid ML-KEM, SSH for mlkem768x25519 or sntrup761x25519. Read-only, no
+root. For a public domain, [PQ Ready](https://pq.akcin.net) does the same
+from the outside.
+
+```
+ PQ   127.0.0.1:22     ssh    SSH-2.0-OpenSSH_9.6 offers sntrup761x25519-sha512@openssh.com
+ !!   127.0.0.1:443    tls    TLS works, but only with classical key exchange; enable X25519MLKEM768 ...
+```
+
+## For AI assistants: a read-only MCP server
+
+`hekim mcp` speaks the Model Context Protocol on stdin/stdout, so AI
+assistants or your own agents can ask "what's exposed on this
+server?" Four tools, all read-only: last report, fresh scan, post-quantum
+check, mitigation rules. Agents can't patch or apply mitigations through
+it; a person does that.
+
+```json
+{ "mcpServers": { "hekim": { "command": "ssh", "args": ["web-01", "hekim", "mcp"] } } }
+```
+
+## Exploited on Linux this week
+
+`hekim weekly --html week.html` builds a page of critical and exploited
+CVEs from the last seven days in software Linux distributions ship. The
+repository publishes it every Monday on its GitHub Pages site.
 
 ## When the fix exists upstream but not in your distribution yet
 
@@ -342,7 +455,7 @@ later" attacks:
 | cve.now and CISA feeds (HTTPS) | TLS 1.3, hybrid X25519 + ML-KEM-768 only. Both feeds support it, checked with [PQ Ready](https://pq.akcin.net) |
 | SMTP to your mail server | TLS 1.3, hybrid X25519 + ML-KEM-768 only |
 | SNMP traps | SNMPv3: HMAC-SHA-512 and AES-256. Symmetric only, nothing for a quantum computer to break |
-| Release checksums | SHA-512 |
+| Release checksums | SHA-512 (signatures over them are still ECDSA, see below) |
 
 Hekim offers nothing else, so it can't be talked down to classical
 cryptography. A server that doesn't support ML-KEM is refused and shows up
@@ -359,9 +472,10 @@ Not post-quantum yet, and outside what Hekim can change:
 - **Package signatures.** Your distribution signs its packages with RSA,
   Ed25519 or ECDSA keys, and the package manager checks them. No major
   distribution has moved to post-quantum signatures yet.
-- **Release signing.** Releases don't carry signatures yet; Go's standard
-  library has no ML-DSA. Build from source, or check `SHA512SUMS` from
-  `make dist`. ML-DSA signing is planned.
+- **Release signatures.** Releases are signed with Sigstore and carry
+  GitHub build provenance, but both use ECDSA today. The SHA-512 checksums
+  are quantum-safe; the signatures over them are not yet. ML-DSA signing
+  is planned once the tooling supports it.
 - **The local mail hand-off.** Without `smtp_host`, mail goes to the local
   `sendmail`, and your MTA's own TLS settings decide how it travels onward.
 
@@ -383,6 +497,12 @@ Not post-quantum yet, and outside what Hekim can change:
 above).
 
 ```
+hekim scan          read-only check, no root; --json, --days N
+hekim scan image IMG  the same inside a container image (experimental)
+hekim pq            post-quantum check of services on this host
+hekim report        report card, badge (--badge) or fleet report (--html)
+hekim mcp           read-only MCP server for AI assistants
+hekim weekly        page of exploited CVEs in Linux software this week
 hekim run           check feeds, then patch or only notify, as 'action' says
 hekim apply         install what's waiting now, even on a notify host
 hekim status        show the last report

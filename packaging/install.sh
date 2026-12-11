@@ -71,7 +71,8 @@ else
 fi
 
 if [ -d /run/systemd/system ]; then
-    install -m 0644 "$HERE/hekim.service" /etc/systemd/system/hekim.service
+    sed 's|/usr/sbin/hekim|/usr/local/sbin/hekim|' "$HERE/hekim.service" > /etc/systemd/system/hekim.service
+    chmod 0644 /etc/systemd/system/hekim.service
     install -m 0644 "$HERE/hekim.timer" /etc/systemd/system/hekim.timer
     systemctl daemon-reload
     systemctl enable --now hekim.timer
