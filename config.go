@@ -34,8 +34,14 @@ type Config struct {
 	SMTPPassFile   string
 	SMTPStartTLS   bool
 	EmailRepeat    time.Duration
+	RequirePQ      bool
 	SNMPTargets    []string
+	SNMPVersion    string
 	SNMPCommFile   string
+	SNMPUser       string
+	SNMPAuthFile   string
+	SNMPPrivFile   string
+	SNMPEngineID   string
 	SNMPBaseOID    string
 	DryRun         bool
 	WatchDays      int
@@ -60,6 +66,9 @@ func defaultConfig() Config {
 		SMTPStartTLS:   true,
 		EmailRepeat:    24 * time.Hour,
 		SNMPBaseOID:    "1.3.6.1.4.1.8072.9999.9999.1",
+		SNMPVersion:    "3",
+		SNMPUser:       "hekim",
+		RequirePQ:      true,
 		WatchDays:      7,
 	}
 }
@@ -173,6 +182,18 @@ func (c *Config) set(k, v string) error {
 		c.SNMPTargets = splitList(v)
 	case "snmp_community_file":
 		c.SNMPCommFile = v
+	case "snmp_version":
+		c.SNMPVersion = strings.TrimPrefix(strings.ToLower(v), "v")
+	case "snmp_user":
+		c.SNMPUser = v
+	case "snmp_auth_password_file":
+		c.SNMPAuthFile = v
+	case "snmp_priv_password_file":
+		c.SNMPPrivFile = v
+	case "snmp_engine_id":
+		c.SNMPEngineID = v
+	case "require_pq":
+		c.RequirePQ, err = parseBool(v)
 	case "snmp_base_oid":
 		c.SNMPBaseOID = strings.TrimPrefix(v, ".")
 	case "dry_run":
@@ -212,8 +233,25 @@ func (c *Config) validate() error {
 		}
 	}
 	if len(c.SNMPTargets) > 0 {
-		if c.SNMPCommFile == "" {
-			return fmt.Errorf("snmp_targets set but snmp_community_file is empty")
+		switch c.SNMPVersion {
+		case "3":
+			if c.SNMPAuthFile == "" || c.SNMPPrivFile == "" {
+				return fmt.Errorf("SNMPv3 needs snmp_auth_password_file and snmp_priv_password_file")
+			}
+		case "2c":
+			if c.RequirePQ {
+				return fmt.Errorf("snmp_version = 2c sends traps unencrypted; use snmp_version = 3, or set require_pq = no")
+			}
+			if c.SNMPCommFile == "" {
+				return fmt.Errorf("snmp_version = 2c needs snmp_community_file")
+			}
+		default:
+			return fmt.Errorf("snmp_version must be 3 or 2c")
+		}
+		if c.SNMPEngineID != "" {
+			if _, err := parseEngineID(c.SNMPEngineID); err != nil {
+				return err
+			}
 		}
 		if _, err := parseOID(c.SNMPBaseOID); err != nil {
 			return fmt.Errorf("snmp_base_oid: %v", err)

@@ -4,6 +4,20 @@ All notable changes to Hekim are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions
 follow [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-10
+
+Bedside manner for the quantum age.
+
+### Added
+- `require_pq` (on by default): HTTPS and SMTP accept only TLS 1.3 with hybrid X25519 + ML-KEM-768; a classical-only server is refused and reported, never silently downgraded
+- SNMPv3 traps with HMAC-SHA-512 (usmHMAC384SHA512AuthProtocol, RFC 7860) and AES-256, the new default; checked against net-snmp 5.9 snmptrapd and pysnmp 7, both of which drop traps sent with the wrong keys
+- `hekim snmp-info` prints the engine ID and the exact snmptrapd.conf lines
+- Tests that refuse a classical-only TLS server and decrypt and verify SNMPv3 messages
+
+### Changed
+- SNMPv2c needs `snmp_version = 2c` and `require_pq = no`, because it sends traps unencrypted
+- `make dist` writes SHA-512 checksums
+
 ## [1.1.0] - 2026-12-10
 
 Some patients prefer to hear the diagnosis before the treatment.

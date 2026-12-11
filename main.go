@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-const version = "1.1.0"
+const version = "1.2.0"
 
 func logf(format string, a ...any) {
 	fmt.Fprintf(os.Stderr, "%s hekim: %s\n", time.Now().Format("2006-01-02T15:04:05Z07:00"), fmt.Sprintf(format, a...))
@@ -125,6 +125,7 @@ commands:
   status       show the last report
   ack CVE-ID   stop reminding about a CVE you have checked by hand
   test-notify  send a test email and SNMP trap
+  snmp-info    show the SNMPv3 engine ID and the line for snmptrapd.conf
   check-config validate the configuration file
   version      print the version
 `, version)
@@ -176,6 +177,10 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Printf("%s acknowledged; it will clear from the notice on the next run\n", id)
+	case "snmp-info":
+		id := hex.EncodeToString(engineID(cfg))
+		fmt.Printf("SNMP version:   %s\nEngine ID:      0x%s\nUser:           %s\nAuthentication: SHA-512 (usmHMAC384SHA512AuthProtocol)\nPrivacy:        AES-256\n\n", cfg.SNMPVersion, id, cfg.SNMPUser)
+		fmt.Printf("For net-snmp's snmptrapd.conf (5.9 or later):\n  createUser -e 0x%s %s SHA-512 <auth password> AES-256 <priv password>\n  authUser log,execute %s priv\n", id, cfg.SNMPUser, cfg.SNMPUser)
 	case "test-notify":
 		host, _ := os.Hostname()
 		err1 := sendEmail(cfg, "[hekim] test from "+host, "This is a test message from hekim on "+host+".\n")
@@ -198,19 +203,49 @@ func main() {
 	}
 }
 
+func engineID(c Config) []byte {
+	if c.SNMPEngineID != "" {
+		if id, err := parseEngineID(c.SNMPEngineID); err == nil {
+			return id
+		}
+	}
+	host, _ := os.Hostname()
+	return defaultEngineID(host)
+}
+
 func trap(c Config, t Trap) error {
 	if len(c.SNMPTargets) == 0 {
 		return nil
 	}
-	comm, err := readSecret(c.SNMPCommFile)
-	if err != nil {
-		return err
-	}
 	if c.DryRun {
-		logf("dry-run: would send SNMP trap (pending=%v) to %s", t.Pending, strings.Join(c.SNMPTargets, ","))
+		logf("dry-run: would send SNMPv%s trap (pending=%v) to %s", c.SNMPVersion, t.Pending, strings.Join(c.SNMPTargets, ","))
 		return nil
 	}
-	return sendTraps(c.SNMPTargets, comm, c.SNMPBaseOID, t)
+	var pkt []byte
+	if c.SNMPVersion == "2c" {
+		comm, err := readSecret(c.SNMPCommFile)
+		if err != nil {
+			return err
+		}
+		pkt = buildTrap(comm, c.SNMPBaseOID, t, newReqID(), uptimeTicks())
+	} else {
+		ap, err := readSecret(c.SNMPAuthFile)
+		if err != nil {
+			return err
+		}
+		pp, err := readSecret(c.SNMPPrivFile)
+		if err != nil {
+			return err
+		}
+		u, err := newV3User(c.SNMPUser, ap, pp, engineID(c))
+		if err != nil {
+			return err
+		}
+		if pkt, err = buildTrapV3(u, nextBoots(c.StateDir), 0, c.SNMPBaseOID, t, newReqID(), uptimeTicks()); err != nil {
+			return err
+		}
+	}
+	return sendTraps(c.SNMPTargets, pkt)
 }
 
 // feedWindow decides how far back to read. Anonymous cve.now reaches
@@ -274,7 +309,7 @@ func run(ctx context.Context, c Config) int {
 	// 1. Read the outside world.
 	key, _ := readSecret(c.CveNowKeyFile)
 	since := feedWindow(st.LastFeedCheck, key != "", now)
-	hc := newHTTP(c.HTTPTimeout)
+	hc := newHTTP(c.HTTPTimeout, c.RequirePQ)
 	var advs []Advisory
 	feedsOK := true
 	for _, src := range c.Sources {
@@ -288,7 +323,7 @@ func run(ctx context.Context, c Config) int {
 		}
 		if err != nil {
 			feedsOK = false
-			add(Item{Kind: "error", Detail: fmt.Sprintf("feed %s unreachable: %v", src, err)})
+			add(Item{Kind: "error", Detail: fmt.Sprintf("feed %s unreachable: %v%s", src, err, pqHint(c, err))})
 			continue
 		}
 		logf("feed %s: %d critical entries since %s", src, len(a), since.Format(time.RFC3339))
@@ -522,7 +557,7 @@ func finish(ctx context.Context, c Config, st *State, host string, osr OSRelease
 		if hash != st.EmailHash || now.Sub(st.EmailAt) >= c.EmailRepeat {
 			subj := fmt.Sprintf("[hekim] %s: %d item(s) need manual patching", host, len(lines))
 			if err := sendEmail(c, subj, report); err != nil {
-				logf("email: %v", err)
+				logf("email: %v%s", err, pqHint(c, err))
 			} else if !c.DryRun {
 				st.EmailHash, st.EmailAt = hash, now
 			}
@@ -575,4 +610,12 @@ func shortReport(report string, n int) string {
 		}
 	}
 	return strings.Join(out, "\n")
+}
+
+// pqHint explains a failed handshake when require_pq is the likely cause.
+func pqHint(c Config, err error) string {
+	if c.RequirePQ && err != nil && strings.Contains(err.Error(), "handshake") {
+		return " (the server may not support post-quantum TLS with ML-KEM; Hekim requires it because require_pq = yes)"
+	}
+	return ""
 }

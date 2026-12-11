@@ -7,7 +7,8 @@ tells you three ways: a notice when you log in, an email, and an SNMP trap
 to your monitoring system.
 
 You choose, per host, whether Hekim patches on its own or only tells
-people what's waiting so a person installs it with one command.
+people what's waiting so a person installs it with one command. Every
+connection it makes is post-quantum by default.
 
 It's one static binary with no dependencies outside the Go standard
 library, and it runs on any distribution that uses apt, dnf, yum, zypper,
@@ -176,8 +177,30 @@ twice a day doesn't flood the inbox.
 
 ## SNMP traps
 
-Set `snmp_targets` and put the community string in a file named by
-`snmp_community_file`. Hekim sends SNMPv2c traps:
+Hekim sends SNMPv3 traps, authenticated with HMAC-SHA-512
+(usmHMAC384SHA512AuthProtocol, RFC 7860) and encrypted with AES-256.
+Set `snmp_targets`, and put the two passwords in the files named by
+`snmp_auth_password_file` and `snmp_priv_password_file`. Then run:
+
+```
+$ hekim snmp-info
+Engine ID:      0x80001f880468656b696d3a7765622d3031
+...
+For net-snmp's snmptrapd.conf (5.9 or later):
+  createUser -e 0x80001f880468656b696d3a7765622d3031 hekim SHA-512 <auth password> AES-256 <priv password>
+  authUser log,execute hekim priv
+```
+
+The engine ID comes from the host name, so it stays the same across runs.
+Tested against net-snmp 5.9 snmptrapd and pysnmp 7. Both decode the traps,
+and both drop traps sent with the wrong keys. With SHA-512 the key is
+long enough that the "Blumenthal" and "Reeder" AES-256 variants some
+managers ask you to pick between come out identical, so either works.
+
+SNMPv2c is still there for old managers (`snmp_version = 2c`), but it
+sends everything unencrypted, so it needs `require_pq = no`.
+
+The traps carry:
 
 | OID (under `snmp_base_oid`) | Name | Type |
 |---|---|---|
@@ -223,22 +246,37 @@ see the reports, then canaries with `security`, then everyone.
 
 ## Post-quantum status
 
-**Partly post-quantum.** Connections to the vulnerability feeds and to your
-SMTP server use Go's TLS stack, which offers the hybrid X25519 + ML-KEM-768
-key exchange by default. Those sessions are post-quantum whenever the server
-supports it.
+**Post-quantum ready.** With `require_pq = yes` (the default), every
+connection Hekim makes protects its contents against "record now, decrypt
+later" attacks:
 
-Not post-quantum yet:
+| Connection | Protection |
+|---|---|
+| cve.now and CISA feeds (HTTPS) | TLS 1.3, hybrid X25519 + ML-KEM-768 only. Both feeds support it, checked with [PQ Ready](https://pq.akcin.net) |
+| SMTP to your mail server | TLS 1.3, hybrid X25519 + ML-KEM-768 only |
+| SNMP traps | SNMPv3: HMAC-SHA-512 and AES-256. Symmetric only, nothing for a quantum computer to break |
+| Release checksums | SHA-512 |
 
-- **SNMPv2c traps** aren't encrypted or authenticated at all. Send them only
-  over a management network or VPN. SNMPv3 (USM) support is planned.
-- **Package signatures** are checked by your distribution's package manager
-  with its own keys (RSA, Ed25519 or ECDSA). That's outside Hekim, and
-  distributions haven't moved to post-quantum signatures yet.
-- **TLS certificates** are signed with classical algorithms until public
-  CAs issue post-quantum ones.
-- **Release binaries** aren't signed yet. Build from source, or check the
-  `SHA256SUMS` that `make dist` produces.
+Hekim offers nothing else, so it can't be talked down to classical
+cryptography. A server that doesn't support ML-KEM is refused and shows up
+as an open item that names the server, so you find out instead of quietly
+losing the protection. The test suite checks this by connecting to a
+classical-only server and expecting the refusal.
+
+Not post-quantum yet, and outside what Hekim can change:
+
+- **Certificate signatures.** Servers still prove who they are with RSA or
+  ECDSA certificates, until public CAs issue ML-DSA ones. That matters only
+  against a live attacker who already has a quantum computer, not against
+  traffic recorded today.
+- **Package signatures.** Your distribution signs its packages with RSA,
+  Ed25519 or ECDSA keys, and the package manager checks them. No major
+  distribution has moved to post-quantum signatures yet.
+- **Release signing.** Releases don't carry signatures yet; Go's standard
+  library has no ML-DSA. Build from source, or check `SHA512SUMS` from
+  `make dist`. ML-DSA signing is planned.
+- **The local mail hand-off.** Without `smtp_host`, mail goes to the local
+  `sendmail`, and your MTA's own TLS settings decide how it travels onward.
 
 ## What it does not do
 
@@ -260,6 +298,7 @@ hekim apply         install what's waiting now, even on a notify host
 hekim status        show the last report
 hekim ack CVE-ID    stop reminding about a CVE you checked by hand
 hekim test-notify   send a test email and SNMP trap
+hekim snmp-info     show the SNMPv3 engine ID and the snmptrapd.conf line
 hekim check-config  validate /etc/hekim/hekim.conf
 hekim version
 ```

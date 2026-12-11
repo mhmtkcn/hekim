@@ -123,7 +123,7 @@ func uptimeTicks() uint32 {
 	return uint32(uint64(s*100) & 0xffffffff)
 }
 
-// buildTrap lays out the OIDs under base (see HEKIM-MIB.txt):
+// trapPDU lays out the OIDs under base (see HEKIM-MIB.txt):
 //
 //	base.0.1  hekimPatchPending   (notification)
 //	base.0.2  hekimPatchCleared   (notification)
@@ -131,7 +131,7 @@ func uptimeTicks() uint32 {
 //	base.1.2  hekimOutstanding    INTEGER
 //	base.1.3  hekimRebootRequired INTEGER 1=yes 2=no
 //	base.1.4  hekimSummary        OCTET STRING
-func buildTrap(community, base string, t Trap, reqID int32, ticks uint32) []byte {
+func trapPDU(base string, t Trap, reqID int32, ticks uint32) []byte {
 	notif := base + ".0.2"
 	if t.Pending {
 		notif = base + ".0.1"
@@ -156,18 +156,25 @@ func buildTrap(community, base string, t Trap, reqID int32, ticks uint32) []byte
 	pdu = append(pdu, tlv(berInteger, []byte{0})...) // error-status
 	pdu = append(pdu, tlv(berInteger, []byte{0})...) // error-index
 	pdu = append(pdu, tlv(berSequence, vbs)...)
+	return tlv(berTrapV2, pdu)
+}
 
+// buildTrap builds an SNMPv2c message: no encryption, community string in
+// clear text. Only used when require_pq = no.
+func buildTrap(community, base string, t Trap, reqID int32, ticks uint32) []byte {
 	msg := tlv(berInteger, []byte{1}) // version: 1 = SNMPv2c
 	msg = append(msg, tlv(berOctets, []byte(community))...)
-	msg = append(msg, tlv(berTrapV2, pdu)...)
+	msg = append(msg, trapPDU(base, t, reqID, ticks)...)
 	return tlv(berSequence, msg)
 }
 
-func sendTraps(targets []string, community, base string, t Trap) error {
+func newReqID() int32 {
 	var rb [4]byte
 	_, _ = rand.Read(rb[:])
-	id := int32(binary.BigEndian.Uint32(rb[:]) & 0x7fffffff)
-	pkt := buildTrap(community, base, t, id, uptimeTicks())
+	return int32(binary.BigEndian.Uint32(rb[:]) & 0x7fffffff)
+}
+
+func sendTraps(targets []string, pkt []byte) error {
 	var errs []string
 	for _, tg := range targets {
 		if !strings.Contains(tg, ":") || strings.HasSuffix(tg, "]") {

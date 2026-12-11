@@ -3,6 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/sha512"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -177,8 +182,8 @@ func TestTrapOverUDP(t *testing.T) {
 	}
 	defer pc.Close()
 	long := strings.Repeat("x", 400)
-	err = sendTraps([]string{pc.LocalAddr().String()}, "s3cret", "1.3.6.1.4.1.8072.9999.9999.1",
-		Trap{Pending: true, Host: "edge1", Outstanding: 3, Reboot: true, Summary: long})
+	err = sendTraps([]string{pc.LocalAddr().String()}, buildTrap("s3cret", "1.3.6.1.4.1.8072.9999.9999.1",
+		Trap{Pending: true, Host: "edge1", Outstanding: 3, Reboot: true, Summary: long}, newReqID(), 42))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +227,7 @@ func TestTrapOverUDP(t *testing.T) {
 func TestConfig(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "c.conf")
-	os.WriteFile(p, []byte("# test\npatch_mode = all\nexclude = linux-image-*, kernel*\nauto_reboot = yes\nreboot_window = 23:00-02:00\nsnmp_targets = 10.0.0.1, [2001:db8::1]:162\nsnmp_community_file = /x\n"), 0o600)
+	os.WriteFile(p, []byte("# test\npatch_mode = all\nexclude = linux-image-*, kernel*\nauto_reboot = yes\nreboot_window = 23:00-02:00\nsnmp_targets = 10.0.0.1, [2001:db8::1]:162\nsnmp_auth_password_file = /a\nsnmp_priv_password_file = /p\n"), 0o600)
 	c, err := loadConfig(p)
 	if err != nil {
 		t.Fatal(err)
@@ -308,5 +313,103 @@ func TestShortReport(t *testing.T) {
 	}
 	if short := shortReport("Host: x\n\n 1. REBOOT: y\n\nFix the items\n", 15); strings.Contains(short, "more") {
 		t.Fatal(short)
+	}
+}
+
+func TestRequirePQConfig(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "c.conf")
+	os.WriteFile(p, []byte("snmp_targets = 10.0.0.1\nsnmp_version = 2c\nsnmp_community_file = /c\n"), 0o600)
+	if _, err := loadConfig(p); err == nil || !strings.Contains(err.Error(), "unencrypted") {
+		t.Fatalf("v2c accepted while require_pq is on: %v", err)
+	}
+	os.WriteFile(p, []byte("require_pq = no\nsnmp_targets = 10.0.0.1\nsnmp_version = v2c\nsnmp_community_file = /c\n"), 0o600)
+	if _, err := loadConfig(p); err != nil {
+		t.Fatal(err)
+	}
+	if !defaultConfig().RequirePQ || defaultConfig().SNMPVersion != "3" {
+		t.Fatal("defaults must be post-quantum")
+	}
+}
+
+// A server that only speaks classical key exchange must be refused when
+// require_pq is on, and a post-quantum capable one accepted.
+func TestRequirePQTLS(t *testing.T) {
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("{}")) })
+	for _, tc := range []struct {
+		curves []tls.CurveID
+		ok     bool
+	}{
+		{nil, true}, // Go's default server offers X25519MLKEM768
+		{[]tls.CurveID{tls.X25519, tls.CurveP256}, false},
+	} {
+		srv := httptest.NewUnstartedServer(h)
+		srv.TLS = &tls.Config{CurvePreferences: tc.curves}
+		srv.StartTLS()
+		c := newHTTP(5*time.Second, true)
+		tr := c.Transport.(*http.Transport)
+		tr.TLSClientConfig.RootCAs = srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+		var v map[string]any
+		err := getJSON(context.Background(), c, srv.URL, "", &v)
+		srv.Close()
+		if (err == nil) != tc.ok {
+			t.Errorf("curves %v: err=%v, want ok=%v", tc.curves, err, tc.ok)
+		}
+	}
+}
+
+func TestSNMPv3(t *testing.T) {
+	id := defaultEngineID("edge1")
+	if id[0] != 0x80 || id[4] != 4 || string(id[5:]) != "hekim:edge1" {
+		t.Fatalf("% x", id)
+	}
+	if _, err := newV3User("hekim", "short", "alsoshort", id); err == nil {
+		t.Fatal("short password accepted")
+	}
+	u, err := newV3User("hekim", "auth-pass-123456", "priv-pass-123456", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(u.AuthKey) != 64 || len(u.PrivKey) != 32 || bytes.Equal(u.AuthKey[:32], u.PrivKey) {
+		t.Fatal("key sizes")
+	}
+	msg, err := buildTrapV3(u, 7, 0, "1.3.6.1.4.1.8072.9999.9999.1", Trap{Pending: true, Host: "edge1", Summary: "secret-summary"}, 99, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(msg, []byte("secret-summary")) || bytes.Contains(msg, []byte("1.3.6")) {
+		t.Fatal("payload not encrypted")
+	}
+	// walk the message, check the MAC, decrypt the PDU
+	_, body, _ := readTLV(msg)
+	_, ver, body := readTLV(body)
+	_, _, body = readTLV(body) // header
+	_, usm, body := readTLV(body)
+	_, enc, _ := readTLV(body)
+	if ver[0] != 3 {
+		t.Fatal("version")
+	}
+	_, f, _ := readTLV(usm)
+	var fields [][]byte
+	for len(f) > 0 {
+		var v []byte
+		_, v, f = readTLV(f)
+		fields = append(fields, v)
+	}
+	if !bytes.Equal(fields[0], id) || string(fields[3]) != "hekim" || len(fields[4]) != 48 || len(fields[5]) != 8 {
+		t.Fatalf("usm fields %q", fields)
+	}
+	mac := append([]byte(nil), fields[4]...)
+	zeroed := bytes.Replace(msg, mac, make([]byte, 48), 1)
+	m := hmac.New(sha512.New, u.AuthKey)
+	m.Write(zeroed)
+	if !bytes.Equal(m.Sum(nil)[:48], mac) {
+		t.Fatal("bad MAC")
+	}
+	iv := append([]byte{0, 0, 0, 7, 0, 0, 0, 0}, fields[5]...)
+	blk, _ := aes.NewCipher(u.PrivKey)
+	plain := make([]byte, len(enc))
+	cipher.NewCFBDecrypter(blk, iv).XORKeyStream(plain, enc)
+	if !bytes.Contains(plain, []byte("secret-summary")) {
+		t.Fatal("decryption failed")
 	}
 }

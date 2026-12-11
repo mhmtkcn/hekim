@@ -33,15 +33,25 @@ var osEcosystems = map[string]bool{
 	"arch linux": true, "fedora": true, "oracle linux": true, "amazon linux": true,
 }
 
-func newHTTP(timeout time.Duration) *http.Client {
-	// Go 1.24+ offers the hybrid X25519MLKEM768 key exchange by default, so
-	// feeds served over TLS 1.3 by a PQ-capable server get a post-quantum
-	// handshake. MinVersion keeps old protocol versions out.
+// tlsConfig is the one place Hekim's TLS settings live. With requirePQ the
+// only key exchange offered is hybrid X25519 + ML-KEM-768 over TLS 1.3, so a
+// server that cannot do post-quantum key exchange fails the handshake
+// instead of quietly falling back to a classical one.
+func tlsConfig(serverName string, requirePQ bool) *tls.Config {
+	c := &tls.Config{ServerName: serverName, MinVersion: tls.VersionTLS12}
+	if requirePQ {
+		c.MinVersion = tls.VersionTLS13
+		c.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
+	}
+	return c
+}
+
+func newHTTP(timeout time.Duration, requirePQ bool) *http.Client {
 	return &http.Client{
 		Timeout: timeout,
 		Transport: &http.Transport{
 			Proxy:           http.ProxyFromEnvironment,
-			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+			TLSClientConfig: tlsConfig("", requirePQ),
 		},
 	}
 }

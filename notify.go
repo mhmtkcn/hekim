@@ -123,7 +123,7 @@ func sendEmail(c Config, subject, body string) error {
 		return fmt.Errorf("smtp password: %v", err)
 	}
 	addr := net.JoinHostPort(c.SMTPHost, strconv.Itoa(c.SMTPPort))
-	tcfg := &tls.Config{ServerName: c.SMTPHost, MinVersion: tls.VersionTLS12}
+	tcfg := tlsConfig(c.SMTPHost, c.RequirePQ)
 	var cl *smtp.Client
 	if c.SMTPPort == 465 {
 		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 30 * time.Second}, "tcp", addr, tcfg)
