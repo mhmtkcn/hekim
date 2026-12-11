@@ -18,18 +18,17 @@ import (
 // ships: a known alias, an OS package ecosystem, or "linux" in a name.
 func linuxish(a Advisory) bool {
 	for _, p := range a.Products {
-		n := norm(p)
+		n := strings.Trim(norm(p), ":-")
 		if _, ok := aliases[n]; ok {
+			return true
+		}
+		if n == "linux" || n == "linux-kernel" || strings.HasSuffix(n, "-linux-kernel") || n == "kernel" {
 			return true
 		}
 		if i := strings.LastIndex(n, "-"); i > 0 {
 			if _, ok := aliases[n[i+1:]]; ok {
 				return true
 			}
-		}
-		if strings.Contains(n, "linux") || strings.Contains(n, "gnu") || strings.Contains(n, "debian") ||
-			strings.Contains(n, "red-hat") || strings.Contains(n, "ubuntu") || strings.Contains(n, "suse") {
-			return true
 		}
 	}
 	return false

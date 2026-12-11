@@ -714,7 +714,8 @@ func TestImageScanArgs(t *testing.T) {
 }
 
 func TestWeekly(t *testing.T) {
-	if !linuxish(Advisory{Products: []string{"OpenSSH"}}) || !linuxish(Advisory{Products: []string{"Linux Kernel"}}) || linuxish(Advisory{Products: []string{"Windows SMB"}}) {
+	if !linuxish(Advisory{Products: []string{"OpenSSH"}}) || !linuxish(Advisory{Products: []string{"Linux Kernel"}}) || !linuxish(Advisory{Products: []string{"Linux"}}) ||
+		linuxish(Advisory{Products: []string{"Windows SMB"}}) || linuxish(Advisory{Products: []string{"Azure App Service for Linux"}}) || linuxish(Advisory{Products: []string{"Nokia SR Linux"}}) {
 		t.Fatal("linuxish")
 	}
 	h := weeklyHTML([]Advisory{{ID: "CVE-1", Title: "<b>x</b>", KEV: true, Products: []string{"sudo"}, Action: "Apply updates"}}, 7, nil)

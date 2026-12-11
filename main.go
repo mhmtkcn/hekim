@@ -606,6 +606,13 @@ func run(ctx context.Context, c Config) int {
 		if open || state == CVEPending {
 			continue // already reported above as failed or held
 		}
+		// Where the distribution can't say whether a CVE is fixed (Debian,
+		// Alpine, Arch), only exploited ones become items; otherwise every
+		// critical kernel CVE of the week would land on every host.
+		if state == CVEUnknown && !w.KEV {
+			logf("%s: critical, distribution fix status unknown, not exploited; not reported", id)
+			continue
+		}
 		exploited := ""
 		if w.KEV {
 			exploited = " Exploited in the wild."

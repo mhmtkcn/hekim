@@ -330,9 +330,11 @@ Hekim picks the package manager by what's installed, not by distribution
 name, so derivatives work without changes. Gentoo, NixOS, Void, Slackware
 and Clear Linux aren't supported yet.
 
-Where the distribution can't say whether a CVE is fixed, a critical CVE that
-matches an installed package and has no pending update shows up as
-**CHECK CVE**. Look at it, and once you're satisfied the installed version
+Where the distribution can't say whether a CVE is fixed (Debian, Alpine,
+Arch), only CVEs that are **exploited in the wild** and match an installed
+package with no pending update show up as **CHECK CVE**; otherwise every
+critical kernel CVE would land on every host. RHEL, SUSE and Ubuntu (with
+the Pro client) answer per CVE, so there Hekim reports critical ones too. Look at it, and once you're satisfied the installed version
 is fixed or mitigated, run `hekim ack CVE-…` to stop the reminder. Reminders
 also expire after `watch_days`.
 
