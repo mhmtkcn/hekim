@@ -118,14 +118,16 @@ func TestCveNowFetch(t *testing.T) {
 		calls++
 		switch {
 		case r.URL.Path == "/api/v1/entries" && r.URL.Query().Get("cursor") == "":
-			if r.URL.Query().Get("filter") != "critical,kev" || r.URL.Query().Get("since") == "" {
-				t.Errorf("bad query %s", r.URL.RawQuery)
+			if r.URL.Query().Get("since") == "" || r.URL.Query().Get("filter") != "" || r.URL.Query().Get("type") != "" {
+				w.WriteHeader(400) // the live API refuses since combined with filter or type
+				return
 			}
 			w.Write([]byte(`{"items":[
-			  {"id":"CVE-2026-1111","title":"sudo root","critical":{"value":true,"reasons":["cvss"]},"products":[{"slug":"sudo","name":"sudo"}]},
+			  {"id":"CVE-2026-1111","title":"sudo root","cvss":null,"statedSeverity":"critical","kev":false,"product":"sudo"},
+			  {"id":"CVE-2026-1112","title":"chrome bug","cvss":null,"statedSeverity":"high","kev":false,"product":"Google Chrome"},
 			  {"id":"GHSA-xxxx","title":"npm thing"}],"next_cursor":"c2","has_more":true}`))
 		case r.URL.Path == "/api/v1/entries":
-			w.Write([]byte(`{"items":[{"id":"CVE-2026-2222","title":"no products yet"},
+			w.Write([]byte(`{"items":[{"id":"CVE-2026-2222","title":"no products yet","kev":true},
 			  {"id":"CVE-2026-3333","status":"withdrawn"}],"next_cursor":null}`))
 		case r.URL.Path == "/api/v1/entries/CVE-2026-2222":
 			w.Write([]byte(`{"id":"CVE-2026-2222","title":"xz backdoor","severity":{"cvss":10},"exploitation":{"kev":{"dateAdded":"2026-12-01"}},

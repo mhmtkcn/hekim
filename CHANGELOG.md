@@ -18,6 +18,7 @@ House calls, without the house call.
 - `hekim pq`: post-quantum check of TLS, SMTP STARTTLS and SSH services on the host; tested against OpenSSH 9.6 (post-quantum) and OpenSSL 3.0 (classical)
 - `hekim mcp`: read-only Model Context Protocol server with four tools for AI assistants
 - `hekim weekly`: public page of critical and exploited CVEs in Linux software, published weekly
+- **Fixed:** the cve.now feed. Its API refuses `since` combined with filters, so earlier versions got an error from cve.now on every run and relied on the CISA feed alone (the error was reported as an open item). Hekim now reads everything since the last run and filters on its own side, using the `kev`, `statedSeverity`, `cvss` and `product` fields on each entry
 - Release pipeline: static binaries for 7 architectures, .deb, .rpm, .apk and Arch packages, SHA-512 sums, Sigstore signatures and build provenance
 
 ## [1.3.0] - 2026-12-10

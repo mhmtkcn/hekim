@@ -90,8 +90,13 @@ type cnEntry struct {
 		Value   bool     `json:"value"`
 		Reasons []string `json:"reasons"`
 	} `json:"critical"`
-	Severity     json.RawMessage `json:"severity"`
-	Exploitation *struct {
+	Severity json.RawMessage `json:"severity"`
+	// Flat fields on list rows (GET /api/v1/entries?since=...)
+	CVSSFlat       *float64 `json:"cvss"`
+	StatedSeverity string   `json:"statedSeverity"`
+	KEVFlat        *bool    `json:"kev"`
+	Product        string   `json:"product"`
+	Exploitation   *struct {
 		KEV json.RawMessage `json:"kev"`
 	} `json:"exploitation"`
 	Products []struct {
@@ -115,6 +120,9 @@ type cnPage struct {
 }
 
 func (e cnEntry) cvss() float64 {
+	if e.CVSSFlat != nil {
+		return *e.CVSSFlat
+	}
 	var s struct {
 		CVSS float64 `json:"cvss"`
 	}
@@ -125,13 +133,23 @@ func (e cnEntry) cvss() float64 {
 }
 
 func (e cnEntry) kev() bool {
+	if e.KEVFlat != nil && *e.KEVFlat {
+		return true
+	}
 	return e.Exploitation != nil && len(e.Exploitation.KEV) > 0 && string(e.Exploitation.KEV) != "null"
 }
 
-func (e cnEntry) hasTargets() bool { return len(e.Products)+len(e.Packages) > 0 }
+func (e cnEntry) hasTargets() bool { return len(e.Products)+len(e.Packages) > 0 || e.Product != "" }
+
+func (e cnEntry) critical() bool {
+	return (e.Critical != nil && e.Critical.Value) || strings.EqualFold(e.StatedSeverity, "critical")
+}
 
 func (e cnEntry) advisory() Advisory {
 	a := Advisory{ID: e.ID, Title: e.Title, Source: "cve.now", KEV: e.kev(), CVSS: e.cvss()}
+	if e.Product != "" {
+		a.Products = append(a.Products, e.Product)
+	}
 	for _, p := range e.Products {
 		a.Products = append(a.Products, p.Name, p.Slug)
 	}
@@ -153,18 +171,19 @@ func (e cnEntry) advisory() Advisory {
 	return a
 }
 
-// fetchCveNow pulls critical and KEV entries changed since `since`. List
-// rows may come without product data; those are fetched one by one, up
-// to a cap that stays well inside the anonymous rate limit.
+// fetchCveNow reads every entry changed since `since` and keeps the
+// critical, exploited or high-CVSS ones. The API does not combine `since`
+// with filters, so filtering happens here. List rows carry kev,
+// statedSeverity, cvss and product; full entries are fetched only for
+// matches that name no product, up to a cap well inside the anonymous
+// rate limit.
 func fetchCveNow(ctx context.Context, c *http.Client, base, key string, since time.Time, minCVSS float64) ([]Advisory, error) {
 	q := url.Values{}
 	q.Set("since", since.UTC().Format(time.RFC3339))
-	q.Set("filter", "critical,kev")
-	q.Set("type", "cve")
 	q.Set("limit", "200")
 	var all []cnEntry
 	cursor := ""
-	for page := 0; page < 25; page++ {
+	for page := 0; page < 60; page++ {
 		if cursor != "" {
 			q.Set("cursor", cursor)
 		}
@@ -188,17 +207,17 @@ func fetchCveNow(ctx context.Context, c *http.Client, base, key string, since ti
 		if e.Status == "withdrawn" || e.Status == "merged" || !strings.HasPrefix(e.ID, "CVE-") {
 			continue
 		}
+		if !e.critical() && !e.kev() && e.cvss() < minCVSS {
+			continue
+		}
 		if !e.hasTargets() && details < 100 {
 			details++
 			var full cnEntry
 			if err := getJSON(ctx, c, base+"/api/v1/entries/"+url.PathEscape(e.ID), key, &full); err == nil {
+				full.KEVFlat, full.StatedSeverity = e.KEVFlat, e.StatedSeverity
 				e = full
 			}
 			time.Sleep(300 * time.Millisecond)
-		}
-		crit := e.Critical != nil && e.Critical.Value
-		if !crit && !e.kev() && e.cvss() < minCVSS {
-			continue
 		}
 		out = append(out, e.advisory())
 	}
