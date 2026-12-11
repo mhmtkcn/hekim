@@ -9,7 +9,7 @@ cat <<'MSG'
 Hekim is installed in notify-only mode: it reports, it changes nothing.
   Try it now:     hekim scan
   Configure:      /etc/hekim/hekim.conf
-  Read first:     /usr/share/doc/hekim/DISCLAIMER.md
+  Read first:     https://github.com/mhmtkcn/hekim/blob/main/DISCLAIMER.md
 Provided as is, without warranty of any kind.
 MSG
 if [ ! -d /run/systemd/system ]; then
