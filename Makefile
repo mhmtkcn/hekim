@@ -11,7 +11,7 @@ test:
 # Static binaries run on any distribution, glibc or musl.
 dist:
 	mkdir -p dist
-	for arch in amd64 arm64 386 arm riscv64 ppc64le s390x; do \
+	set -e; for arch in amd64 arm64 386 arm riscv64 ppc64le s390x; do \
 		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build $(GOFLAGS) -o dist/hekim-$(VERSION)-linux-$$arch . ; \
 	done
 	cd dist && sha512sum hekim-* > SHA512SUMS
