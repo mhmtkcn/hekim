@@ -411,6 +411,25 @@ match.
 
 `hekim test-notify` sends a test email and trap.
 
+## Standards and interoperability
+
+Hekim is a host patch-management and reporting tool, not an IETF
+protocol implementation for vulnerability assessment. Its communication
+interfaces rely on the following specifications.
+
+| Area | IETF references | Hekim scope |
+|---|---|---|
+| Secure transport | [RFC 8446](https://www.rfc-editor.org/info/rfc8446) | TLS 1.3 for supported outbound HTTPS and SMTP connections |
+| Email notifications | [RFC 5321](https://www.rfc-editor.org/info/rfc5321), [RFC 3207](https://www.rfc-editor.org/info/rfc3207), [RFC 8314](https://www.rfc-editor.org/info/rfc8314) | SMTP, STARTTLS and implicit TLS when configured; local mail delivery is delegated |
+| SNMP notifications | [RFC 3416](https://www.rfc-editor.org/info/rfc3416), [RFC 3414](https://www.rfc-editor.org/info/rfc3414), [RFC 7860](https://www.rfc-editor.org/info/rfc7860) | SNMPv3 traps with USM and HMAC-SHA-512 authentication |
+| SNMP privacy | [RFC 3826](https://www.rfc-editor.org/info/rfc3826) | AES privacy context; Hekim uses an AES-256 interoperability extension, not the AES-128 protocol specified by RFC 3826 |
+
+The Hekim score and CVE matching rules are application policies, not
+IETF-defined compliance or risk ratings. Package verification and
+installation are delegated to the operating system's package manager.
+The table is an interoperability reference, not an exhaustive
+conformance or cryptographic assurance claim.
+
 ## Safety defaults
 
 Everything that could hurt is off until you turn it on:

@@ -20,6 +20,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
     steps:
@@ -28,7 +29,7 @@ jobs:
           ref: ${{ env.TAG }}
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version-file: go.mod
       - name: Test
         run: go vet ./... && go test -count=1 ./...
       - name: Build static binaries
