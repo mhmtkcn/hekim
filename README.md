@@ -3,8 +3,10 @@
 > **Read [DISCLAIMER.md](DISCLAIMER.md) before you let Hekim change anything.**
 > Out of the box it changes nothing: it reads the feeds and tells you what
 > it finds. Automatic patching, automatic reboots and mitigations are off
-> until you turn them on, and you use them at your own risk. Hekim is
-> provided as is, without warranty of any kind.
+> until you turn them on. Use Hekim at your own risk. It is provided as is,
+> without warranty of any kind.
+> We recommend testing patching, reboots and recovery on a disposable copy
+> of the target host before enabling automation in production.
 
 Hekim keeps Linux servers patched against critical vulnerabilities. Twice a
 day it reads the critical CVE feeds, installs the security updates your
