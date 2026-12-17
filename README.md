@@ -127,7 +127,7 @@ Fleet installs: an [Ansible role](contrib/ansible) and a
 
 ```sh
 git clone https://github.com/mhmtkcn/hekim && cd hekim
-make            # needs Go 1.24 or later; builds a static binary
+make            # needs Go 1.27.5 or later; builds a static binary
 sudo make install            # asks: patch automatically, or notify only?
 sudo hekim -dry-run run      # see what it would do, change nothing
 ```
