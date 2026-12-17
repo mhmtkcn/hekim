@@ -552,3 +552,5 @@ Hekim is provided as is, without warranty of any kind. The author and
 contributors accept no liability for any outcome of its use.
 
 Made by [Mehmet Akcin](https://mehmet.akcin.net).
+
+Webhook credential files must be root-owned private regular files (0600 or 0400). Webhook delivery refuses redirects and omits secret endpoints from errors.
