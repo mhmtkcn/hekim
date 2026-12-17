@@ -5,12 +5,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -38,8 +40,23 @@ func loadHooks(path string) ([]hook, error) {
 	if err := checkOwner(path); err != nil {
 		return nil, fmt.Errorf("webhook_file: %v", err)
 	}
-	return loadHooksNoOwner(path)
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	owner, ok := st.Sys().(*syscall.Stat_t)
+	if !ok || owner.Uid != 0 || !privateHookMode(st.Mode()) {
+		return nil, errors.New("webhook_file must be a root-owned private regular file (0600 or 0400)")
+	}
+	return parseHooks(f)
 }
+func privateHookMode(mode os.FileMode) bool { return mode.IsRegular() && mode.Perm()&0077 == 0 }
 
 func loadHooksNoOwner(path string) ([]hook, error) {
 	f, err := os.Open(path)
@@ -47,6 +64,9 @@ func loadHooksNoOwner(path string) ([]hook, error) {
 		return nil, err
 	}
 	defer f.Close()
+	return parseHooks(f)
+}
+func parseHooks(f io.Reader) ([]hook, error) {
 	var hs []hook
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
@@ -59,7 +79,7 @@ func loadHooksNoOwner(path string) ([]hook, error) {
 			continue
 		}
 		u, err := url.Parse(l)
-		if err != nil || u.Scheme != "https" {
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
 			return nil, fmt.Errorf("webhook_file: only https URLs are allowed")
 		}
 		h := hook{kind: "json", url: l}
@@ -131,6 +151,7 @@ func sendHooks(c Config, r Report, text string, pending bool) error {
 		return nil
 	}
 	hc := newHTTP(20*time.Second, c.RequirePQ)
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	var errs []string
 	for _, h := range hs {
 		body, err := hookBody(h, r, text, pending)
@@ -139,13 +160,18 @@ func sendHooks(c Config, r Report, text string, pending bool) error {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, h.url, bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.url, bytes.NewReader(body))
+		if err != nil {
+			cancel()
+			errs = append(errs, h.kind+" webhook: invalid request")
+			continue
+		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("User-Agent", "hekim/"+version)
 		resp, err := hc.Do(req)
 		cancel()
 		if err != nil {
-			errs = append(errs, fmt.Sprintf("%s webhook: %v%s", h.kind, redact(err.Error(), h.url), pqHint(c, err)))
+			errs = append(errs, fmt.Sprintf("%s webhook: delivery failed%s", h.kind, pqHint(c, err)))
 			continue
 		}
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
