@@ -110,6 +110,10 @@ func loadReports(paths []string) ([]Report, error) {
 		if err := json.Unmarshal(b, &r); err != nil {
 			return nil, fmt.Errorf("%s: %v", p, err)
 		}
+		// Reports come from other hosts. The grade is also used as a CSS class, so only accept A to F.
+		if len(r.Grade) != 1 || !strings.Contains("ABCDF", r.Grade) {
+			r.Grade = "F"
+		}
 		out = append(out, r)
 	}
 	return out, nil
@@ -191,7 +195,7 @@ func reportHTML(rs []Report) string {
 	if len(rs) == 1 {
 		r := rs[0]
 		fmt.Fprintf(&b, `<h1>%s</h1><p class="sub">%s · %s · checked %s by hekim %s · action=%s</p>`,
-			html.EscapeString(r.Host), html.EscapeString(r.OS), html.EscapeString(r.PackageManager), r.Checked.Format("2006-01-02 15:04 MST"), r.Version, r.Action)
+			html.EscapeString(r.Host), html.EscapeString(r.OS), html.EscapeString(r.PackageManager), r.Checked.Format("2006-01-02 15:04 MST"), html.EscapeString(r.Version), html.EscapeString(r.Action))
 		ttp := "not measured yet"
 		if r.FixesMeasured > 0 {
 			ttp = fmt.Sprintf("%.0f h", r.MedianHoursToFix)
@@ -201,7 +205,7 @@ func reportHTML(rs []Report) string {
 <div class="card"><div class="k">Open items</div><div class="v">%d</div></div>
 <div class="card"><div class="k">Median time to fix</div><div class="v">%s</div></div>
 <div class="card"><div class="k">Reboot needed</div><div class="v">%s</div></div></div>`,
-			r.Grade, r.Grade, r.Score, map[bool]string{true: "F", false: "A"}[r.Exploited > 0], r.Exploited, len(r.Items), ttp, map[bool]string{true: "yes", false: "no"}[r.Reboot])
+			html.EscapeString(r.Grade), html.EscapeString(r.Grade), r.Score, map[bool]string{true: "F", false: "A"}[r.Exploited > 0], r.Exploited, len(r.Items), ttp, map[bool]string{true: "yes", false: "no"}[r.Reboot])
 		if len(r.Items) > 0 {
 			fmt.Fprintf(&b, `<table><tr><th>Status</th><th>Package</th><th>Detail</th></tr>%s</table>`, itemRows(r.Items, ""))
 		} else {
@@ -240,7 +244,7 @@ func reportHTML(rs []Report) string {
 		b.WriteString(`<table><tr><th>Host</th><th>Grade</th><th>Exploited open</th><th>Open items</th><th>Checked</th></tr>`)
 		for _, r := range rs {
 			fmt.Fprintf(&b, `<tr><td>%s</td><td class="%s"><b>%s · %d</b></td><td>%d</td><td>%d</td><td>%s</td></tr>`,
-				html.EscapeString(r.Host), r.Grade, r.Grade, r.Score, r.Exploited, len(r.Items), ago(r.Checked))
+				html.EscapeString(r.Host), html.EscapeString(r.Grade), html.EscapeString(r.Grade), r.Score, r.Exploited, len(r.Items), ago(r.Checked))
 		}
 		b.WriteString(`</table><h2 style="font-size:18px;margin:26px 0 10px">All open items</h2><table><tr><th>Host</th><th>Status</th><th>Package</th><th>Detail</th></tr>`)
 		for _, r := range rs {

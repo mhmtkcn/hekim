@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -64,5 +65,31 @@ func TestLoadReportRoundTrip(t *testing.T) {
 	got := reports[0]
 	if got.Host != want.Host || got.Score != want.Score || got.Grade != want.Grade || !got.Checked.Equal(want.Checked) {
 		t.Fatalf("report changed after JSON round trip: %+v", got)
+	}
+}
+
+func TestReportHTMLEscapesHostSuppliedFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "report.json")
+	bad := `"><script>alert(1)</script>`
+	data, err := json.Marshal(Report{Host: "web1", Grade: "A" + bad, Version: bad, Action: bad})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reports, err := loadReports([]string{path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reports[0].Grade != "F" {
+		t.Fatalf("invalid grade kept as %q", reports[0].Grade)
+	}
+	one := reportHTML(reports)
+	fleet := reportHTML(append(reports, Report{Host: "web2", Grade: "A"}))
+	for _, page := range []string{one, fleet} {
+		if strings.Contains(page, "<script>") {
+			t.Fatal("report HTML contains unescaped host data")
+		}
 	}
 }
