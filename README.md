@@ -127,7 +127,7 @@ Fleet installs: an [Ansible role](contrib/ansible) and a
 
 ```sh
 git clone https://github.com/mhmtkcn/hekim && cd hekim
-make            # needs Go 1.24 or later; builds a static binary
+make            # needs Go 1.27.5 or later; builds a static binary
 sudo make install            # asks: patch automatically, or notify only?
 sudo hekim -dry-run run      # see what it would do, change nothing
 ```
@@ -558,3 +558,17 @@ Webhook credential files must be root-owned private regular files (0600 or 0400)
 ## Project information
 
 Project overview: [Hekim](https://mehmet.akcin.net/tools/hekim/), an open-source project by [Mehmet Akcin](https://mehmet.akcin.net/).
+
+### Separate read-only scanning from patching
+
+For a scan-only host or an independent security-review schedule, install
+`packaging/hekim-scan.service` manually into `/etc/systemd/system/` and
+supply a dedicated, non-secret, root-owned, world-readable
+`/etc/hekim/scan.conf` with the desired feed settings. Run
+`systemctl daemon-reload` and `systemctl start hekim-scan.service`.
+The DynamicUser service has no Linux capabilities and a read-only system
+filesystem; it does not refresh package lists, patch, or apply mitigations.
+Do not put feed keys or notification secrets in the world-readable scan
+configuration. Retain the separate privileged patch service only where
+automatic patching is intentionally enabled. Verify that the scan reports
+the expected packages and feeds on each supported distribution.
