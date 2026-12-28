@@ -1,0 +1,25 @@
+[Unit]
+Description=Hekim unprivileged read-only security scan
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+ExecStartPre=/usr/bin/test -r /etc/hekim/scan.conf
+ExecStart=/usr/sbin/hekim -c /etc/hekim/scan.conf scan
+SuccessExitStatus=2
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+TimeoutStartSec=30min
+UMask=0077
